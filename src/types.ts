@@ -1,0 +1,213 @@
+export type ProviderId =
+  | 'openai'
+  | 'alibaba'
+  | 'zhipu'
+  | 'moonshot'
+  | 'deepseek'
+  | 'google'
+  | 'anthropic';
+
+export type MonitorType = 'coding' | 'api';
+export type MonitorStatus = 'healthy' | 'stale' | 'error' | 'auth_required' | 'rate_limited' | 'refreshing';
+export type SourceKind = 'official' | 'local' | 'internal' | 'demo';
+export type BillingMode = 'prepaid' | 'postpaid' | 'free_tier' | 'unknown';
+export type ConnectionMethod = 'manual' | 'detected_cli' | 'oauth_app' | 'oauth_cli' | 'reauthorize';
+export type ConnectionStatus = 'active' | 'auth_required';
+
+export interface AuthorizationConnection {
+  id: string;
+  provider: ProviderId;
+  method: ConnectionMethod;
+  credentialKind: string;
+  label: string;
+  providerIdentity?: string;
+  status: ConnectionStatus;
+  linkedMonitorCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OAuthCapability {
+  provider: ProviderId;
+  monitorType: MonitorType;
+  method: ConnectionMethod;
+  label: string;
+  description: string;
+  cliName?: string;
+}
+
+export type OAuthFlowKind = 'authorization_code_pkce' | 'device_code';
+export type OAuthSessionPhase =
+  | 'awaiting_browser'
+  | 'awaiting_device_authorization'
+  | 'exchanging'
+  | 'ready'
+  | 'completed'
+  | 'cancelled'
+  | 'denied'
+  | 'expired'
+  | 'failed';
+export type OAuthErrorCategory =
+  | 'access_denied'
+  | 'expired'
+  | 'network'
+  | 'provider'
+  | 'invalid_callback'
+  | 'storage';
+
+export interface OAuthSessionView {
+  sessionId: string;
+  provider: ProviderId;
+  monitorType: MonitorType;
+  flow: OAuthFlowKind;
+  phase: OAuthSessionPhase;
+  expiresAt: string;
+  verificationUri?: string;
+  verificationUriComplete?: string;
+  userCode?: string;
+  pollIntervalSeconds?: number;
+  providerIdentity?: string;
+  errorCategory?: OAuthErrorCategory;
+}
+
+export interface UsageWindow {
+  id: string;
+  label: string;
+  remainingPercent?: number;
+  usedPercent?: number;
+  remaining?: number;
+  used?: number;
+  total?: number;
+  unit?: string;
+  resetAt?: string;
+  estimatedReset?: boolean;
+}
+
+export interface AlertRule {
+  enabled: boolean;
+  quotaWarningPercent: number;
+  quotaCriticalPercent: number;
+  apiBalanceThreshold?: number;
+  consecutiveFailureThreshold: number;
+  notifyAuthFailure: boolean;
+}
+
+export interface Monitor {
+  id: string;
+  provider: ProviderId;
+  product: string;
+  accountName: string;
+  providerIdentity?: string;
+  monitorType: MonitorType;
+  planTier?: string;
+  billingMode?: BillingMode;
+  currency?: string;
+  balance?: number;
+  cycleSpend?: number;
+  budget?: number;
+  usageWindows: UsageWindow[];
+  alertRule: AlertRule;
+  status: MonitorStatus;
+  sourceKind: SourceKind;
+  sourceLabel: string;
+  lastSuccessAt?: string;
+  lastAttemptAt?: string;
+  nextRetryAt?: string;
+  errorMessage?: string;
+  consecutiveFailures: number;
+  autoRefresh: boolean;
+  archived: boolean;
+  connectionId?: string;
+  credentialSource?: string;
+}
+
+export interface HistoryPoint {
+  id: string;
+  monitorId: string;
+  capturedAt: string;
+  balance?: number;
+  remainingPercent?: number;
+  status: MonitorStatus;
+}
+
+export interface AppSettings {
+  autoRefreshEnabled: boolean;
+  refreshIntervalMinutes: number;
+  retentionDays: number;
+  theme: 'system' | 'light' | 'dark';
+  language: 'system' | 'zh-CN' | 'en';
+  launchAtLogin: boolean;
+  notificationsEnabled: boolean;
+  diagnosticsEnabled: boolean;
+  appLockEnabled: boolean;
+}
+
+export interface CredentialCandidate {
+  id: string;
+  label: string;
+  path: string;
+  kind: string;
+  provider: ProviderId;
+}
+
+export interface CreateMonitorInput {
+  provider: ProviderId;
+  monitorType: MonitorType;
+  product: string;
+  accountName: string;
+  connectionId?: string;
+  credentialMode: 'detected' | 'detected_cli' | 'manual' | 'oauth_cli';
+  credentialKind: string;
+  credentialValue?: string;
+  credentialPath?: string;
+}
+
+export interface ReauthorizeMonitorInput {
+  id: string;
+  credentialMode: 'detected' | 'detected_cli' | 'manual' | 'oauth_cli';
+  credentialKind: string;
+  credentialValue?: string;
+  credentialPath?: string;
+}
+
+export interface SwitchMonitorConnectionInput {
+  monitorId: string;
+  connectionId: string;
+}
+
+export interface SetAlertRuleInput {
+  id: string;
+  rule: AlertRule;
+}
+
+export interface BackupExportResult {
+  canceled: boolean;
+  monitorCount: number;
+  historyCount: number;
+}
+
+export interface DiagnosticExportResult {
+  canceled: boolean;
+  monitorCount: number;
+  snapshotCount: number;
+}
+
+export interface BackupImportResult {
+  canceled: boolean;
+  importedMonitorCount: number;
+  skippedMonitorCount: number;
+  importedHistoryCount: number;
+}
+
+export interface ProviderDefinition {
+  id: ProviderId;
+  name: string;
+  nameZh: string;
+  short: string;
+  accent: string;
+  tint: string;
+  codingProducts: string[];
+  apiProducts: string[];
+}
+
+export type PageId = 'coding' | 'api' | 'history' | 'accounts' | 'settings';

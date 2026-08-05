@@ -1,0 +1,46 @@
+# Node / frontend dependencies
+node_modules/
+
+# Frontend build output
+dist/
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
+# Rust / Tauri build output
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+
+# Local databases and runtime files
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.db
+*.db-*
+*.log
+
+# Local backups and temporary files
+*.bak
+*.tmp
+*.swp
+*~
+
+# IDE and agent-local configuration
+.idea/
+.vscode/
+.claude/
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db

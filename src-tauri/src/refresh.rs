@@ -1,0 +1,293 @@
+use chrono::{Duration, Utc};
+
+use crate::{
+    adapters::{AdapterError, AdapterErrorKind},
+    database::Database,
+    models::{ConnectionStatus, Monitor},
+    state::AppState,
+};
+
+pub async fn refresh_monitor_inner(state: AppState, id: String) -> Result<Monitor, String> {
+    let record = state.db.get_record(&id)?;
+    if record.monitor.archived {
+        return Err("Archived monitors cannot be refreshed".into());
+    }
+    {
+        let mut in_flight = state.in_flight.lock().await;
+        if !in_flight.insert(id.clone()) {
+            return Ok(record.monitor);
+        }
+    }
+
+    let result = refresh_monitor_exclusive(&state, record).await;
+    state.in_flight.lock().await.remove(&id);
+    result
+}
+
+async fn refresh_monitor_exclusive(
+    state: &AppState,
+    record: crate::models::MonitorRecord,
+) -> Result<Monitor, String> {
+    let _global = state
+        .global_gate
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| "Refresh scheduler is shutting down".to_string())?;
+    let _provider = state
+        .provider_gate(record.monitor.provider)
+        .acquire_owned()
+        .await
+        .map_err(|_| "Provider refresh queue is shutting down".to_string())?;
+    let now = Utc::now();
+    let now_text = now.to_rfc3339();
+
+    let connection = state.db.get_connection(&record.connection_id)?;
+    let credential = match state.credentials.resolve(&connection) {
+        Ok(credential) => credential,
+        Err(message) => {
+            return mark_connection_auth_required(
+                state,
+                &record,
+                &message,
+                &now_text,
+                |failure_count| {
+                    Some(
+                        (now.clone() + Duration::minutes(backoff_minutes(failure_count)))
+                            .to_rfc3339(),
+                    )
+                },
+            );
+        }
+    };
+
+    match state.adapters.fetch(&record.monitor, &credential).await {
+        Ok(snapshot) => {
+            state.db.set_connection_status(
+                &record.connection_id,
+                ConnectionStatus::Active,
+                snapshot.provider_identity.as_deref(),
+                &now_text,
+            )?;
+            let updated = state
+                .db
+                .update_success(&record.monitor.id, &snapshot, &now_text)?;
+            crate::notifications::after_success(state, &updated, &now_text);
+            Ok(updated)
+        }
+        Err(error) => {
+            if error.kind == AdapterErrorKind::AuthRequired {
+                return mark_connection_auth_required(
+                    state,
+                    &record,
+                    &error.message,
+                    &now_text,
+                    |failure_count| next_retry(&error, &now, failure_count),
+                );
+            }
+            let next = next_retry(&error, &now, record.monitor.consecutive_failures + 1);
+            let status = error.status(record.monitor.last_success_at.is_some());
+            let updated = state.db.update_failure(
+                &record.monitor.id,
+                status,
+                &error.message,
+                &now_text,
+                next.as_deref(),
+            )?;
+            crate::notifications::after_failure(state, &record.monitor, &updated, &now_text);
+            Ok(updated)
+        }
+    }
+}
+
+fn mark_connection_auth_required<F>(
+    state: &AppState,
+    record: &crate::models::MonitorRecord,
+    message: &str,
+    now: &str,
+    retry_at: F,
+) -> Result<Monitor, String>
+where
+    F: Fn(u32) -> Option<String>,
+{
+    let (requested_monitor, transitions) =
+        update_connection_auth_failures(&state.db, record, message, now, retry_at)?;
+    for (previous, updated) in transitions {
+        crate::notifications::after_failure(state, &previous, &updated, now);
+    }
+    Ok(requested_monitor)
+}
+
+fn update_connection_auth_failures<F>(
+    db: &Database,
+    record: &crate::models::MonitorRecord,
+    message: &str,
+    now: &str,
+    retry_at: F,
+) -> Result<(Monitor, Vec<(Monitor, Monitor)>), String>
+where
+    F: Fn(u32) -> Option<String>,
+{
+    db.update_connection_auth_failures(
+        &record.connection_id,
+        &record.monitor.id,
+        message,
+        now,
+        retry_at,
+    )
+}
+
+fn next_retry(
+    error: &AdapterError,
+    now: &chrono::DateTime<Utc>,
+    failure_count: u32,
+) -> Option<String> {
+    let seconds = match error.kind {
+        AdapterErrorKind::Unsupported => 24 * 60 * 60,
+        AdapterErrorKind::RateLimited => error.retry_after_seconds.unwrap_or(30 * 60).max(60),
+        AdapterErrorKind::AuthRequired => 60 * 60,
+        AdapterErrorKind::Temporary | AdapterErrorKind::InvalidData => {
+            backoff_minutes(failure_count) as u64 * 60
+        }
+    };
+    Some((now.clone() + Duration::seconds(seconds.min(24 * 60 * 60) as i64)).to_rfc3339())
+}
+
+fn backoff_minutes(failure_count: u32) -> i64 {
+    let exponent = failure_count.saturating_sub(1).min(4);
+    (30_i64 * 2_i64.pow(exponent)).min(360)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        AlertRule, BillingMode, MonitorRecord, MonitorStatus, MonitorType, ProviderId, SourceKind,
+    };
+
+    fn shared_record(id: &str, archived: bool, balance: f64) -> MonitorRecord {
+        MonitorRecord {
+            monitor: Monitor {
+                id: id.into(),
+                provider: ProviderId::Deepseek,
+                product: "DeepSeek API".into(),
+                account_name: id.into(),
+                provider_identity: None,
+                monitor_type: MonitorType::Api,
+                plan_tier: None,
+                billing_mode: Some(BillingMode::Prepaid),
+                currency: Some("CNY".into()),
+                balance: Some(balance),
+                cycle_spend: None,
+                budget: None,
+                usage_windows: vec![],
+                alert_rule: AlertRule::default(),
+                status: MonitorStatus::Healthy,
+                source_kind: SourceKind::Official,
+                source_label: "Official".into(),
+                last_success_at: Some("2026-08-05T00:00:00Z".into()),
+                last_attempt_at: Some("2026-08-05T00:00:00Z".into()),
+                next_retry_at: None,
+                error_message: None,
+                consecutive_failures: 0,
+                auto_refresh: true,
+                archived,
+                connection_id: Some("shared-connection".into()),
+                credential_source: None,
+            },
+            connection_id: "shared-connection".into(),
+            connection_status: ConnectionStatus::Active,
+            credential_mode: "detected_cli".into(),
+            credential_kind: "env_api_key".into(),
+            credential_path: Some("env://DEEPSEEK_API_KEY".into()),
+            credential_store_key: None,
+        }
+    }
+
+    #[test]
+    fn shared_authorization_failure_rolls_back_as_one_transaction() {
+        let path = std::env::temp_dir().join(format!(
+            "usage-monitor-shared-auth-rollback-test-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).unwrap();
+        let first = shared_record("monitor-a", false, 42.0);
+        db.insert_monitor(&first, "2026-08-05T00:00:00Z").unwrap();
+
+        let mut missing = first.clone();
+        missing.monitor.id = "missing-monitor".into();
+        let result = update_connection_auth_failures(
+            &db,
+            &missing,
+            "Authorization expired",
+            "2026-08-05T01:00:00Z",
+            |_| Some("2026-08-05T02:00:00Z".into()),
+        );
+        assert!(result.is_err());
+
+        let stored = db.get_record("monitor-a").unwrap();
+        assert_eq!(stored.connection_status, ConnectionStatus::Active);
+        assert_eq!(stored.monitor.status, MonitorStatus::Healthy);
+        assert_eq!(stored.monitor.consecutive_failures, 0);
+        assert!(db.list_history(Some("monitor-a")).unwrap().is_empty());
+
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn authorization_failure_updates_every_active_monitor_on_the_connection() {
+        let path = std::env::temp_dir().join(format!(
+            "usage-monitor-shared-auth-test-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&path).unwrap();
+        let first = shared_record("monitor-a", false, 42.0);
+        let second = shared_record("monitor-b", false, 7.0);
+        let archived = shared_record("monitor-archived", true, 3.0);
+        db.insert_monitor(&first, "2026-08-05T00:00:00Z").unwrap();
+        db.insert_monitor(&second, "2026-08-05T00:00:00Z").unwrap();
+        db.insert_monitor(&archived, "2026-08-05T00:00:00Z")
+            .unwrap();
+
+        let (requested, transitions) = update_connection_auth_failures(
+            &db,
+            &first,
+            "Authorization expired",
+            "2026-08-05T01:00:00Z",
+            |_| Some("2026-08-05T02:00:00Z".into()),
+        )
+        .unwrap();
+
+        assert_eq!(requested.id, "monitor-a");
+        assert_eq!(transitions.len(), 2);
+        for id in ["monitor-a", "monitor-b"] {
+            let stored = db.get_record(id).unwrap();
+            assert_eq!(stored.connection_status, ConnectionStatus::AuthRequired);
+            assert_eq!(stored.monitor.status, MonitorStatus::AuthRequired);
+            assert_eq!(stored.monitor.consecutive_failures, 1);
+            assert_eq!(
+                stored.monitor.next_retry_at.as_deref(),
+                Some("2026-08-05T02:00:00Z")
+            );
+        }
+        assert_eq!(
+            db.get_record("monitor-a").unwrap().monitor.balance,
+            Some(42.0)
+        );
+        assert_eq!(
+            db.get_record("monitor-b").unwrap().monitor.balance,
+            Some(7.0)
+        );
+        let archived_stored = db.get_record("monitor-archived").unwrap();
+        assert_eq!(archived_stored.monitor.status, MonitorStatus::Healthy);
+        assert_eq!(archived_stored.monitor.consecutive_failures, 0);
+        assert_eq!(
+            archived_stored.connection_status,
+            ConnectionStatus::AuthRequired
+        );
+
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+}

@@ -1,0 +1,3 @@
+# Use hybrid credential storage
+
+Credentials discovered in supported local CLI tools will normally be referenced read-only from their original source so token rotation continues to work, while manually entered credentials and explicitly permitted app-owned OAuth token bundles will be stored in macOS Keychain or Windows Credential Manager. Credentials belong to reusable Authorization Connections rather than individual Monitors. A detected credential may be copied into application-owned secure storage only when stable referencing is unavailable and the user explicitly confirms it. Deleting a Monitor preserves its Connection; removing a CLI-backed Connection must never delete or modify the source credential.
