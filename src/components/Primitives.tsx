@@ -1,5 +1,12 @@
 import clsx from 'clsx';
 import { AlertCircle, Check, Clock3, FlaskConical, KeyRound, ShieldCheck, WifiOff } from 'lucide-react';
+import claudeLogo from '../assets/provider-logos/claude.svg';
+import deepseekLogo from '../assets/provider-logos/deepseek.svg';
+import geminiLogo from '../assets/provider-logos/gemini.svg';
+import chatglmLogo from '../assets/provider-logos/chatglm.svg';
+import kimiLogo from '../assets/provider-logos/kimi.svg';
+import openaiLogo from '../assets/provider-logos/openai.svg';
+import qwenLogo from '../assets/provider-logos/qwen.svg';
 import { PROVIDER_MAP } from '../data/providers';
 import { useI18n } from '../lib/i18n';
 import type { MonitorStatus, ProviderId, SourceKind } from '../types';
@@ -23,15 +30,26 @@ export function Switch({ checked, onChange, label, compact = false, disabled = f
   );
 }
 
+const PROVIDER_LOGOS: Record<ProviderId, string> = {
+  openai: openaiLogo,
+  alibaba: qwenLogo,
+  zhipu: chatglmLogo,
+  moonshot: kimiLogo,
+  deepseek: deepseekLogo,
+  google: geminiLogo,
+  anthropic: claudeLogo,
+};
+
 export function ProviderMark({ provider, size = 'md' }: { provider: ProviderId; size?: 'sm' | 'md' | 'lg' }) {
   const definition = PROVIDER_MAP[provider];
   return (
     <span
-      className={clsx('provider-mark', `provider-mark--${size}`)}
+      className={clsx('provider-mark', `provider-mark--${size}`, `provider-mark--${provider}`)}
       style={{ '--provider-accent': definition.accent, '--provider-tint': definition.tint } as React.CSSProperties}
       aria-label={definition.name}
+      role="img"
     >
-      {definition.short}
+      <img src={PROVIDER_LOGOS[provider]} alt="" aria-hidden="true" draggable={false} />
     </span>
   );
 }
@@ -56,11 +74,19 @@ export function SourceBadge({ kind, label }: { kind: SourceKind; label: string }
   return <span className={clsx('source-badge', `source-badge--${kind}`)} title={label}>{icon}{t(kind)}</span>;
 }
 
+const PROGRESS_HIGH_THRESHOLD = 70;
+const PROGRESS_MEDIUM_THRESHOLD = 30;
+
 export function ProgressBar({ value, tone }: { value: number; tone?: 'good' | 'warn' | 'danger' }) {
-  const inferred = tone ?? (value <= 10 ? 'danger' : value <= 25 ? 'warn' : 'good');
+  const normalized = Math.max(0, Math.min(100, value));
+  const inferred = tone ?? (normalized >= PROGRESS_HIGH_THRESHOLD
+    ? 'good'
+    : normalized >= PROGRESS_MEDIUM_THRESHOLD
+      ? 'warn'
+      : 'danger');
   return (
-    <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={value}>
-      <span className={clsx('progress__fill', `progress__fill--${inferred}`)} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
+    <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={normalized}>
+      <span className={clsx('progress__fill', `progress__fill--${inferred}`)} style={{ width: `${normalized}%` }} />
     </div>
   );
 }
