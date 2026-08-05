@@ -4,8 +4,11 @@ use tauri::AppHandle;
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::{
-    adapters::AdapterRegistry, credentials::CredentialStore, database::Database,
-    models::ProviderId, oauth::OAuthSessionManager,
+    adapters::AdapterRegistry,
+    credentials::CredentialStore,
+    database::Database,
+    models::ProviderId,
+    oauth::{DelegatedCliOAuthManager, OAuthSessionManager},
 };
 
 #[derive(Clone)]
@@ -15,6 +18,7 @@ pub struct AppState {
     pub credentials: CredentialStore,
     pub adapters: AdapterRegistry,
     pub oauth_sessions: OAuthSessionManager,
+    pub delegated_oauth_sessions: DelegatedCliOAuthManager,
     pub global_gate: Arc<Semaphore>,
     provider_gates: ProviderGates,
     pub in_flight: Arc<Mutex<HashSet<String>>>,
@@ -39,6 +43,7 @@ impl AppState {
             credentials: CredentialStore,
             adapters,
             oauth_sessions: OAuthSessionManager::default(),
+            delegated_oauth_sessions: DelegatedCliOAuthManager::default(),
             global_gate: Arc::new(Semaphore::new(3)),
             provider_gates: ProviderGates {
                 openai: Arc::new(Semaphore::new(1)),

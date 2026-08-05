@@ -193,6 +193,12 @@ pub struct OAuthCapability {
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cli_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_installed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_supported: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegated_flow: Option<crate::oauth::DelegatedCliOAuthFlow>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

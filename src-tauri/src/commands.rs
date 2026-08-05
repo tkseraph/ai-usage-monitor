@@ -105,6 +105,40 @@ pub fn oauth_capabilities(provider: ProviderId, monitor_type: MonitorType) -> Ve
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn begin_delegated_cli_oauth(
+    state: State<'_, AppState>,
+    provider: ProviderId,
+    monitor_type: MonitorType,
+) -> Result<crate::oauth::DelegatedCliOAuthSessionView, String> {
+    let start = state
+        .delegated_oauth_sessions
+        .begin(provider, monitor_type)?;
+    let view = start.view.clone();
+    let manager = state.delegated_oauth_sessions.clone();
+    let app = state.app.clone();
+    tauri::async_runtime::spawn(async move {
+        crate::oauth::run_delegated_cli_authorization(manager, app, start).await;
+    });
+    Ok(view)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn inspect_delegated_cli_oauth(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<crate::oauth::DelegatedCliOAuthSessionView, String> {
+    state.delegated_oauth_sessions.inspect(&session_id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn cancel_delegated_cli_oauth(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<crate::oauth::DelegatedCliOAuthSessionView, String> {
+    state.delegated_oauth_sessions.cancel(&session_id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub fn begin_oauth_authorization(
     provider: ProviderId,
     monitor_type: MonitorType,

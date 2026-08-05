@@ -1,3 +1,4 @@
+mod delegated;
 #[allow(dead_code)]
 mod device;
 #[allow(dead_code)]
@@ -11,6 +12,10 @@ mod session;
 #[allow(dead_code)]
 mod token;
 
+pub use delegated::{
+    run_delegated_cli_authorization, DelegatedCliOAuthFlow, DelegatedCliOAuthManager,
+    DelegatedCliOAuthSessionView,
+};
 pub use session::{OAuthSessionManager, OAuthSessionView};
 pub use token::OAuthTokenBundle;
 
@@ -32,6 +37,9 @@ pub fn capabilities(provider: ProviderId, monitor_type: MonitorType) -> Vec<OAut
                 "Authorization opens in the system browser and tokens remain in the operating system credential store."
                     .into(),
             cli_name: None,
+            cli_installed: None,
+            launch_supported: None,
+            delegated_flow: None,
         });
     }
     capabilities
@@ -42,46 +50,20 @@ pub fn supports_app_managed(provider: ProviderId, monitor_type: MonitorType) -> 
 }
 
 fn delegated_capabilities(provider: ProviderId, monitor_type: MonitorType) -> Vec<OAuthCapability> {
-    if monitor_type != MonitorType::Coding {
+    let Some(definition) = delegated::definition(provider, monitor_type) else {
         return Vec::new();
-    }
-
-    let (label, description, cli_name) = match provider {
-        ProviderId::Openai => (
-            "OAuth through Codex CLI",
-            "Complete sign-in in the official Codex CLI, then select its detected credential. The source file remains owned by Codex CLI.",
-            "Codex CLI",
-        ),
-        ProviderId::Anthropic => (
-            "OAuth through Claude Code",
-            "Complete sign-in in the official Claude Code CLI, then select its detected credential. The source file remains owned by Claude Code.",
-            "Claude Code",
-        ),
-        ProviderId::Google => (
-            "OAuth through Gemini CLI",
-            "Complete sign-in in the official Gemini CLI, then select its detected credential. The source file remains owned by Gemini CLI.",
-            "Gemini CLI",
-        ),
-        ProviderId::Alibaba => (
-            "OAuth through Qwen Code",
-            "Complete sign-in in the official Qwen Code CLI, then select its detected credential. The source file remains owned by Qwen Code.",
-            "Qwen Code",
-        ),
-        ProviderId::Moonshot => (
-            "OAuth through Kimi CLI",
-            "Complete sign-in in the official Kimi CLI, then select its detected credential. The source file remains owned by Kimi CLI.",
-            "Kimi CLI",
-        ),
-        ProviderId::Zhipu | ProviderId::Deepseek => return Vec::new(),
     };
 
     vec![OAuthCapability {
         provider,
         monitor_type,
         method: ConnectionMethod::OauthCli,
-        label: label.into(),
-        description: description.into(),
-        cli_name: Some(cli_name.into()),
+        label: definition.label.into(),
+        description: definition.description.into(),
+        cli_name: Some(definition.cli_name.into()),
+        cli_installed: Some(delegated::cli_is_installed(definition)),
+        launch_supported: Some(definition.launch_supported),
+        delegated_flow: Some(definition.flow),
     }]
 }
 

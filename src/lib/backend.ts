@@ -8,6 +8,7 @@ import type {
   BackupImportResult,
   CreateMonitorInput,
   CredentialCandidate,
+  DelegatedCliOAuthSessionView,
   DiagnosticExportResult,
   HistoryPoint,
   Monitor,
@@ -28,6 +29,28 @@ const SETTINGS_KEY = 'usage-monitor-settings-v1';
 export const isTauriRuntime = () => '__TAURI_INTERNALS__' in window;
 
 const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+const demoDelegatedOAuthSessions = new Map<string, {
+  view: DelegatedCliOAuthSessionView;
+  startedAt: number;
+}>();
+
+function inspectDemoDelegatedOAuth(sessionId: string): DelegatedCliOAuthSessionView {
+  const session = demoDelegatedOAuthSessions.get(sessionId);
+  if (!session) throw new Error('Browser demo OAuth session not found');
+  if (session.view.phase === 'starting' && Date.now() - session.startedAt >= 600) {
+    session.view = {
+      ...session.view,
+      phase: 'awaiting_authorization',
+      browserOpened: true,
+      userCode: session.view.flow === 'device' ? 'DEMO-CODE' : undefined,
+    };
+  }
+  if (session.view.phase === 'awaiting_authorization' && Date.now() - session.startedAt >= 2_000) {
+    session.view = { ...session.view, phase: 'completed', candidateCount: 1 };
+  }
+  return { ...session.view };
+}
 
 function normalizeAlertRule(rule: Partial<AlertRule> | undefined, monitorType: MonitorType): AlertRule {
   const warningCandidate = typeof rule?.quotaWarningPercent === 'number' ? rule.quotaWarningPercent : Number.NaN;
@@ -324,14 +347,68 @@ export const backend = {
       moonshot: 'Kimi CLI',
     };
     const cliName = cliNames[provider];
+    const delegatedFlow: OAuthCapability['delegatedFlow'] = provider === 'openai' || provider === 'moonshot'
+      ? 'device'
+      : provider === 'anthropic'
+        ? 'browser'
+        : 'interactive';
+    const launchSupported = delegatedFlow !== 'interactive';
     return cliName ? [{
       provider,
       monitorType,
       method: 'oauth_cli',
-      label: `演示 · OAuth through ${cliName}`,
-      description: `Browser demo only. Complete sign-in in the official ${cliName}, then rescan and explicitly select its credential.`,
+      label: launchSupported
+        ? `演示 · Authorization link through ${cliName}`
+        : `演示 · OAuth through ${cliName}`,
+      description: launchSupported
+        ? `Browser demo only. The desktop app starts the official ${cliName}; the CLI owns the authorization link and credential file.`
+        : `Browser demo only. Complete the interactive sign-in in the official ${cliName}, then rescan.`,
       cliName,
+      cliInstalled: launchSupported,
+      launchSupported,
+      delegatedFlow,
     }] : [];
+  },
+
+  async beginDelegatedCliOAuth(provider: ProviderId, monitorType: MonitorType): Promise<DelegatedCliOAuthSessionView> {
+    if (isTauriRuntime()) {
+      return invoke<DelegatedCliOAuthSessionView>('begin_delegated_cli_oauth', { provider, monitorType });
+    }
+    const capabilities = await this.oauthCapabilities(provider, monitorType);
+    const capability = capabilities.find((item) => item.method === 'oauth_cli');
+    if (!capability?.launchSupported) throw new Error('Browser demo: this official CLI requires an interactive terminal sign-in.');
+    const sessionId = `demo-${provider}-${Date.now()}`;
+    const view: DelegatedCliOAuthSessionView = {
+      sessionId,
+      provider,
+      monitorType,
+      cliName: capability.cliName ?? 'Official CLI',
+      flow: capability.delegatedFlow ?? 'browser',
+      phase: 'starting',
+      expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+      browserOpened: false,
+    };
+    demoDelegatedOAuthSessions.set(sessionId, { view, startedAt: Date.now() });
+    return { ...view };
+  },
+
+  async inspectDelegatedCliOAuth(sessionId: string): Promise<DelegatedCliOAuthSessionView> {
+    if (isTauriRuntime()) {
+      return invoke<DelegatedCliOAuthSessionView>('inspect_delegated_cli_oauth', { sessionId });
+    }
+    return inspectDemoDelegatedOAuth(sessionId);
+  },
+
+  async cancelDelegatedCliOAuth(sessionId: string): Promise<DelegatedCliOAuthSessionView> {
+    if (isTauriRuntime()) {
+      return invoke<DelegatedCliOAuthSessionView>('cancel_delegated_cli_oauth', { sessionId });
+    }
+    const session = demoDelegatedOAuthSessions.get(sessionId);
+    if (!session) throw new Error('Browser demo OAuth session not found');
+    if (!['completed', 'cancelled', 'expired', 'failed'].includes(session.view.phase)) {
+      session.view = { ...session.view, phase: 'cancelled', errorCategory: undefined };
+    }
+    return { ...session.view };
   },
 
   async beginOAuthAuthorization(provider: ProviderId, monitorType: MonitorType): Promise<OAuthSessionView> {

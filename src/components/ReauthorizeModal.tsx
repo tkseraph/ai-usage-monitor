@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, CloudCog, KeyRound, Link2, LogIn, RefreshCw, Search, ShieldCheck, Users, X } from 'lucide-react';
+import { DelegatedOAuthPanel } from './DelegatedOAuthPanel';
 import { ProviderMark } from './Primitives';
 import { PROVIDER_MAP } from '../data/providers';
-import { backend, isTauriRuntime } from '../lib/backend';
+import { backend } from '../lib/backend';
 import { useI18n } from '../lib/i18n';
 import type {
   AuthorizationConnection,
@@ -59,7 +60,9 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
       const eligible = credentialMode === 'oauth_cli'
         ? items.filter((candidate) => !candidate.path.startsWith('env://'))
         : items;
-      setSelectedCandidate(eligible[0]?.id ?? '');
+      setSelectedCandidate((current) => (
+        eligible.some((candidate) => candidate.id === current) ? current : ''
+      ));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -80,6 +83,12 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
     : credentialMode === 'oauth_cli'
       ? oauthCapabilities.length > 0 && Boolean(selectedCandidate)
       : Boolean(selectedCandidate), [credentialMode, manualValue, oauthCapabilities.length, selectedCandidate]);
+
+  const chooseMode = (mode: CredentialMode) => {
+    setCredentialMode(mode);
+    setSelectedCandidate('');
+    setError('');
+  };
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -143,10 +152,10 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
             </div>
           )}
 
-          <div className="credential-mode-tabs credential-mode-tabs--three">
-            <button className={credentialMode === 'detected' ? 'is-active' : ''} onClick={() => setCredentialMode('detected')}><Search size={16} />{t('detectLocal')}</button>
-            <button className={credentialMode === 'manual' ? 'is-active' : ''} onClick={() => setCredentialMode('manual')}><KeyRound size={16} />{t('manualInput')}</button>
-            <button className={credentialMode === 'oauth_cli' ? 'is-active' : ''} disabled={oauthCapabilities.length === 0} onClick={() => setCredentialMode('oauth_cli')}><LogIn size={16} />OAuth</button>
+          <div className={`credential-mode-tabs${oauthCapabilities.length > 0 ? ' credential-mode-tabs--three' : ''}`}>
+            <button className={credentialMode === 'detected' ? 'is-active' : ''} onClick={() => chooseMode('detected')}><Search size={16} />{t('detectLocal')}</button>
+            <button className={credentialMode === 'manual' ? 'is-active' : ''} onClick={() => chooseMode('manual')}><KeyRound size={16} />{t('manualInput')}</button>
+            {oauthCapabilities.length > 0 && <button className={credentialMode === 'oauth_cli' ? 'is-active' : ''} onClick={() => chooseMode('oauth_cli')}><LogIn size={16} />OAuth</button>}
           </div>
 
           {credentialMode === 'detected' && (
@@ -174,13 +183,17 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
           )}
 
           {credentialMode === 'oauth_cli' && (
-            <div className="oauth-delegated-flow">
-              {!isTauriRuntime() && <div className="oauth-demo-note">{locale === 'zh-CN' ? '浏览器演示：不会发起真实 OAuth，也不会读取本机文件。' : 'Browser demo: no real OAuth or local file read occurs.'}</div>}
-              <div className="oauth-capability-card"><span className="oauth-capability-card__icon"><LogIn size={20} /></span><div><strong>{oauthCapabilities[0]?.label}</strong><p>{locale === 'zh-CN' ? `先在官方 ${oauthCapabilities[0]?.cliName ?? 'CLI'} 中完成登录，再重新扫描并明确选择凭证。` : `Sign in with the official ${oauthCapabilities[0]?.cliName ?? 'CLI'}, then rescan and explicitly select its credential.`}</p></div></div>
-              <div className="oauth-security-note"><ShieldCheck size={17} /><span>{locale === 'zh-CN' ? '不会要求厂商账号密码；CLI 凭证仅以只读方式引用，且永不被本应用修改。' : 'No Provider password is requested. The CLI credential is referenced read-only and never modified by this app.'}</span></div>
-              <div className="credential-section-title"><h3>{locale === 'zh-CN' ? '选择官方 CLI 凭证' : 'Select official CLI credential'}</h3><button className="button button--secondary button--small" disabled={detecting} onClick={() => void scanCredentials()}><RefreshCw size={14} className={detecting ? 'spin' : ''} />{locale === 'zh-CN' ? '重新扫描' : 'Rescan'}</button></div>
-              {detecting ? <div className="detecting"><span className="spinner" />{locale === 'zh-CN' ? '仅检查文件元数据…' : 'Checking file metadata only…'}</div> : visibleCandidates.length ? <div className="candidate-list">{visibleCandidates.map((candidate) => <button key={candidate.id} className={selectedCandidate === candidate.id ? 'is-selected' : ''} onClick={() => setSelectedCandidate(candidate.id)}><CloudCog size={19} /><span><strong>{candidate.label}</strong><small>{candidate.path} · {locale === 'zh-CN' ? '只读引用' : 'read-only'}</small></span>{selectedCandidate === candidate.id && <Check size={16} />}</button>)}</div> : <div className="no-candidates"><LogIn size={22} /><strong>{locale === 'zh-CN' ? '尚未检测到登录' : 'No login detected yet'}</strong><span>{locale === 'zh-CN' ? '完成官方 CLI 登录后重新扫描。' : 'Complete official CLI sign-in and rescan.'}</span></div>}
-            </div>
+            <DelegatedOAuthPanel
+              provider={monitor.provider}
+              monitorType={monitor.monitorType}
+              capabilities={oauthCapabilities}
+              candidates={visibleCandidates}
+              selectedCandidate={selectedCandidate}
+              detecting={detecting}
+              locale={locale}
+              onSelectCandidate={setSelectedCandidate}
+              onRescan={scanCredentials}
+            />
           )}
 
           <div className="validation-note reauthorize-note"><ShieldCheck size={16} /><span>{locale === 'zh-CN' ? '凭证仅由本机 Rust 后端读取；OAuth 代码、PKCE verifier 和 Token 永远不会发送到 WebView。' : 'Only the local Rust backend reads credentials; OAuth codes, PKCE verifiers, and tokens are never sent to the webview.'}</span></div>

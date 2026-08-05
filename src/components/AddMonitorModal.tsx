@@ -10,10 +10,10 @@ import {
   LogIn,
   RefreshCw,
   Search,
-  ShieldCheck,
   WalletCards,
   X,
 } from 'lucide-react';
+import { DelegatedOAuthPanel } from './DelegatedOAuthPanel';
 import { ProviderMark } from './Primitives';
 import { PROVIDERS, PROVIDER_MAP, VERIFIED_CAPABILITIES } from '../data/providers';
 import { backend, isTauriRuntime } from '../lib/backend';
@@ -76,13 +76,21 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
   }, [provider, monitorType]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
+    let active = true;
     setConnectionId('');
+    setCredentialMode('detected');
+    setOauthCapabilities([]);
     setSelectedCandidate('');
     setCandidates([]);
     setError('');
     void backend.oauthCapabilities(provider, monitorType)
-      .then(setOauthCapabilities)
-      .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+      .then((capabilities) => {
+        if (active) setOauthCapabilities(capabilities);
+      })
+      .catch((cause) => {
+        if (active) setError(cause instanceof Error ? cause.message : String(cause));
+      });
+    return () => { active = false; };
   }, [monitorType, provider]);
 
   const scanCredentials = async () => {
@@ -94,7 +102,9 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
       const eligible = credentialMode === 'oauth_cli'
         ? items.filter((candidate) => !candidate.path.startsWith('env://'))
         : items;
-      setSelectedCandidate(eligible[0]?.id ?? '');
+      setSelectedCandidate((current) => (
+        eligible.some((candidate) => candidate.id === current) ? current : ''
+      ));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -214,10 +224,10 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
               )}
 
               {!connectionId && <>
-                <div className="credential-mode-tabs credential-mode-tabs--three">
+                <div className={`credential-mode-tabs${oauthCapabilities.length > 0 ? ' credential-mode-tabs--three' : ''}`}>
                   <button className={credentialMode === 'detected' ? 'is-active' : ''} onClick={() => chooseMode('detected')}><Search size={16} />{t('detectLocal')}</button>
                   <button className={credentialMode === 'manual' ? 'is-active' : ''} onClick={() => chooseMode('manual')}><KeyRound size={16} />{t('manualInput')}</button>
-                  <button className={credentialMode === 'oauth_cli' ? 'is-active' : ''} disabled={oauthCapabilities.length === 0} onClick={() => chooseMode('oauth_cli')}><LogIn size={16} />OAuth</button>
+                  {oauthCapabilities.length > 0 && <button className={credentialMode === 'oauth_cli' ? 'is-active' : ''} onClick={() => chooseMode('oauth_cli')}><LogIn size={16} />OAuth</button>}
                 </div>
 
                 {credentialMode === 'detected' && (
@@ -245,26 +255,17 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
                 )}
 
                 {credentialMode === 'oauth_cli' && (
-                  <div className="oauth-delegated-flow">
-                    {!isTauriRuntime() && <div className="oauth-demo-note">{locale === 'zh-CN' ? '浏览器演示：不会打开真实登录页面，也不会读取任何本机凭证。' : 'Browser demo: no real login page opens and no local credential is read.'}</div>}
-                    {oauthCapabilities.map((capability) => (
-                      <div className="oauth-capability-card" key={`${capability.provider}-${capability.cliName}`}>
-                        <span className="oauth-capability-card__icon"><LogIn size={20} /></span>
-                        <div><strong>{capability.label}</strong><p>{locale === 'zh-CN' ? `请先在官方 ${capability.cliName ?? 'CLI'} 中完成 OAuth 登录，然后返回这里重新扫描。` : `Complete OAuth sign-in in the official ${capability.cliName ?? 'CLI'}, then return here and rescan.`}</p></div>
-                      </div>
-                    ))}
-                    <div className="oauth-security-note"><ShieldCheck size={17} /><span>{locale === 'zh-CN' ? '本应用不会索取厂商账号密码，不复用未经许可的 OAuth 客户端身份，也不会修改 CLI 原始凭证文件。' : 'The app never asks for your Provider password, borrows an unapproved OAuth client identity, or modifies the CLI credential file.'}</span></div>
-                    <div className="credential-section-title"><h3>{locale === 'zh-CN' ? '选择登录后生成的 CLI 凭证' : 'Select the credential created by the CLI'}</h3><button className="button button--secondary button--small" disabled={detecting} onClick={() => void scanCredentials()}><RefreshCw size={14} className={detecting ? 'spin' : ''} />{locale === 'zh-CN' ? '重新扫描' : 'Rescan'}</button></div>
-                    {detecting ? <div className="detecting"><span className="spinner" />{locale === 'zh-CN' ? '仅检查标准位置的文件元数据…' : 'Checking file metadata at standard locations only…'}</div> : visibleCandidates.length ? (
-                      <div className="candidate-list">
-                        {visibleCandidates.map((candidate) => (
-                          <button key={candidate.id} className={selectedCandidate === candidate.id ? 'is-selected' : ''} onClick={() => setSelectedCandidate(candidate.id)}>
-                            <CloudCog size={19} /><span><strong>{candidate.label}</strong><small>{candidate.path} · {locale === 'zh-CN' ? '只读引用' : 'read-only reference'}</small></span>{selectedCandidate === candidate.id && <Check size={16} />}
-                          </button>
-                        ))}
-                      </div>
-                    ) : <div className="no-candidates"><LogIn size={22} /><strong>{locale === 'zh-CN' ? '尚未检测到官方 CLI 登录' : 'No official CLI login detected yet'}</strong><span>{locale === 'zh-CN' ? '完成官方 CLI 登录后点击“重新扫描”。' : 'Complete the official CLI login, then choose Rescan.'}</span></div>}
-                  </div>
+                  <DelegatedOAuthPanel
+                    provider={provider}
+                    monitorType={monitorType}
+                    capabilities={oauthCapabilities}
+                    candidates={visibleCandidates}
+                    selectedCandidate={selectedCandidate}
+                    detecting={detecting}
+                    locale={locale}
+                    onSelectCandidate={setSelectedCandidate}
+                    onRescan={scanCredentials}
+                  />
                 )}
               </>}
 

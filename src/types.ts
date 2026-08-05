@@ -34,6 +34,35 @@ export interface OAuthCapability {
   label: string;
   description: string;
   cliName?: string;
+  cliInstalled?: boolean;
+  launchSupported?: boolean;
+  delegatedFlow?: 'browser' | 'device' | 'interactive';
+}
+
+export type DelegatedCliOAuthPhase =
+  | 'starting'
+  | 'awaiting_authorization'
+  | 'completed'
+  | 'cancelled'
+  | 'expired'
+  | 'failed';
+export type DelegatedCliOAuthErrorCategory =
+  | 'launch_failed'
+  | 'authorization_failed'
+  | 'timed_out';
+
+export interface DelegatedCliOAuthSessionView {
+  sessionId: string;
+  provider: ProviderId;
+  monitorType: MonitorType;
+  cliName: string;
+  flow: 'browser' | 'device' | 'interactive';
+  phase: DelegatedCliOAuthPhase;
+  expiresAt: string;
+  browserOpened: boolean;
+  userCode?: string;
+  candidateCount?: number;
+  errorCategory?: DelegatedCliOAuthErrorCategory;
 }
 
 export type OAuthFlowKind = 'authorization_code_pkce' | 'device_code';

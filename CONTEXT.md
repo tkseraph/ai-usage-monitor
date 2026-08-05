@@ -45,7 +45,7 @@ OAuth in which this application uses a Provider registration or public native/de
 _Avoid_: 借用官方 CLI Client ID、在 WebView 中交换 Token、冒充官方客户端
 
 **Delegated CLI OAuth（委托官方 CLI OAuth）**:
-OAuth completed by an official Provider CLI. The application performs metadata-only detection, requires the user to explicitly select the generated CLI credential, and then references it read-only without modifying the source or claiming ownership of its token lifecycle.
+OAuth completed by an official Provider CLI. For reviewed browser/device commands, the application may start only a fixed built-in executable/argument sequence, open only an allowlisted Provider HTTPS authorization URL from transient CLI output, and display safe phase/user-code presentation without exposing raw output or the authorization URL to the webview. The official CLI owns its OAuth identity, callback/exchange, token lifecycle, and generated credential file. After completion the application performs metadata-only detection, requires the user to explicitly select the generated CLI credential, and then references it read-only without modifying the source. Interactive-only CLI flows stay in the user's terminal and are followed by an explicit rescan.
 _Avoid_: 自动读取检测到的文件、复制 CLI Token、未经许可复用 CLI OAuth 身份
 
 **Usage Window（额度窗口）**:
