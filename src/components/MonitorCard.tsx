@@ -23,12 +23,14 @@ function UsageWindowRow({ window }: { window: UsageWindow }) {
           {amount && <span className="usage-window__amount">{amount}</span>}
         </div>
         <div className="usage-window__value">
-          {remainingPercent !== undefined ? <><strong>{Math.round(remainingPercent)}%</strong> {t('remaining')}</> : t('providerNotSupplied')}
+          {usedPercent !== undefined ? <>{t('used')} <strong>{Math.round(usedPercent)}%</strong></> : t('providerNotSupplied')}
         </div>
       </div>
       {remainingPercent !== undefined && <ProgressBar value={remainingPercent} />}
       <div className="usage-window__meta">
-        <span>{usedPercent !== undefined ? `${t('used')} ${Math.round(usedPercent)}%` : '—'}</span>
+        <span className="usage-window__remaining">
+          {remainingPercent !== undefined ? <><strong>{Math.round(remainingPercent)}%</strong> {t('remaining')}</> : '—'}
+        </span>
         {window.resetAt && (
           <span title={new Date(window.resetAt).toISOString()}>
             <CalendarClock size={12} /> {window.estimatedReset ? `${t('estimated')} ` : ''}{formatDateTime(window.resetAt, locale)} · {formatRelative(window.resetAt, locale)}
