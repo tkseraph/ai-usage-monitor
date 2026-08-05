@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -113,19 +114,8 @@ impl CredentialStore {
                     });
                 }
                 let path = expand_home(reference)?;
-                let metadata = fs::symlink_metadata(&path).map_err(|_| {
-                    "The referenced CLI credential file is no longer available".to_string()
-                })?;
-                if metadata.file_type().is_symlink()
-                    || !metadata.is_file()
-                    || metadata.len() > MAX_CREDENTIAL_FILE_BYTES
-                {
-                    return Err(
-                        "The referenced CLI credential file is not a supported regular file".into(),
-                    );
-                }
-                let secret = fs::read_to_string(&path)
-                    .map_err(|_| "Could not read the referenced CLI credential file".to_string())?;
+                ensure_reference_stays_in_home(&path)?;
+                let secret = read_cli_credential_file(&path)?;
                 Ok(ResolvedCredential {
                     kind: record.connection.credential_kind.clone(),
                     secret,
@@ -233,10 +223,95 @@ fn environment_candidates(provider: ProviderId) -> &'static [&'static str] {
     }
 }
 
+fn ensure_reference_stays_in_home(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("Credential paths must resolve to an absolute location".into());
+    }
+    let home = dirs::home_dir()
+        .ok_or_else(|| "Home directory is unavailable".to_string())?
+        .canonicalize()
+        .map_err(|_| "Could not validate the home directory".to_string())?;
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "The referenced CLI credential file is no longer available".to_string())?;
+    if !canonical.starts_with(&home) {
+        return Err(
+            "The referenced CLI credential resolved outside the approved home directory".into(),
+        );
+    }
+    Ok(())
+}
+
+fn read_cli_credential_file(path: &Path) -> Result<String, String> {
+    if !path.is_absolute() {
+        return Err("Credential paths must resolve to an absolute location".into());
+    }
+    let link_metadata = fs::symlink_metadata(path)
+        .map_err(|_| "The referenced CLI credential file is no longer available".to_string())?;
+    if metadata_is_symlink_or_reparse(&link_metadata) {
+        return Err("The referenced CLI credential file must not be a symbolic link".into());
+    }
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+
+    let file = options
+        .open(path)
+        .map_err(|_| "Could not safely open the referenced CLI credential file".to_string())?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "Could not validate the referenced CLI credential file".to_string())?;
+    if metadata_is_symlink_or_reparse(&metadata) || !metadata.is_file() {
+        return Err("The referenced CLI credential file is not a supported regular file".into());
+    }
+    if metadata.len() > MAX_CREDENTIAL_FILE_BYTES {
+        return Err("The referenced CLI credential file exceeds the 1 MiB limit".into());
+    }
+
+    let mut secret = String::new();
+    let mut limited = file.take(MAX_CREDENTIAL_FILE_BYTES + 1);
+    if limited.read_to_string(&mut secret).is_err() {
+        secret.zeroize();
+        return Err("Could not read the referenced CLI credential file".into());
+    }
+    if secret.len() as u64 > MAX_CREDENTIAL_FILE_BYTES {
+        secret.zeroize();
+        return Err("The referenced CLI credential file exceeds the 1 MiB limit".into());
+    }
+    Ok(secret)
+}
+
+fn metadata_is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        return metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 fn supported_credential_file(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .map(|metadata| {
-            !metadata.file_type().is_symlink()
+            !metadata_is_symlink_or_reparse(&metadata)
                 && metadata.is_file()
                 && metadata.len() <= MAX_CREDENTIAL_FILE_BYTES
         })
@@ -264,26 +339,104 @@ fn expand_home(path: &str) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
 
+    fn credential_test_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("usage-credential-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
     #[test]
     fn accepts_small_regular_credential_files() {
-        let path =
-            std::env::temp_dir().join(format!("usage-credential-{}.json", uuid::Uuid::new_v4()));
+        let root = credential_test_root();
+        let path = root.join("auth.json");
         std::fs::write(&path, "{}").unwrap();
         assert!(supported_credential_file(&path));
-        let _ = std::fs::remove_file(path);
+        assert_eq!(read_cli_credential_file(&path).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rereads_rotated_cli_credentials_instead_of_caching_them() {
+        let root = credential_test_root();
+        let path = root.join("auth.json");
+        std::fs::write(&path, r#"{"access_token":"first-token"}"#).unwrap();
+        let mut first = read_cli_credential_file(&path).unwrap();
+        assert!(first.contains("first-token"));
+        first.zeroize();
+
+        std::fs::write(&path, r#"{"access_token":"rotated-token"}"#).unwrap();
+        let mut rotated = read_cli_credential_file(&path).unwrap();
+        assert!(rotated.contains("rotated-token"));
+        assert!(!rotated.contains("first-token"));
+        rotated.zeroize();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
     #[test]
-    fn rejects_symlinked_credential_files() {
+    fn accepts_safe_atomic_cli_file_replacement() {
+        let root = credential_test_root();
+        let path = root.join("auth.json");
+        let replacement = root.join("auth.next.json");
+        std::fs::write(&path, r#"{"access_token":"old-token"}"#).unwrap();
+        std::fs::write(&replacement, r#"{"access_token":"new-token"}"#).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+
+        let mut secret = read_cli_credential_file(&path).unwrap();
+        assert!(secret.contains("new-token"));
+        assert!(!secret.contains("old-token"));
+        secret.zeroize();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reports_cli_credential_deletion_after_a_previous_read() {
+        let root = credential_test_root();
+        let path = root.join("auth.json");
+        std::fs::write(&path, r#"{"access_token":"temporary-token"}"#).unwrap();
+        let mut secret = read_cli_credential_file(&path).unwrap();
+        secret.zeroize();
+        std::fs::remove_file(&path).unwrap();
+
+        let error = read_cli_credential_file(&path).unwrap_err();
+        assert!(error.contains("no longer available"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_cli_credential_files_over_one_mibibyte() {
+        let root = credential_test_root();
+        let path = root.join("auth.json");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_CREDENTIAL_FILE_BYTES + 1).unwrap();
+
+        let error = read_cli_credential_file(&path).unwrap_err();
+        assert!(error.contains("1 MiB"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_and_substituted_credential_files() {
         use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("usage-credential-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
+
+        let root = credential_test_root();
         let target = root.join("target.json");
         let link = root.join("auth.json");
         std::fs::write(&target, "secret").unwrap();
         symlink(&target, &link).unwrap();
         assert!(!supported_credential_file(&link));
+        assert!(read_cli_credential_file(&link)
+            .unwrap_err()
+            .contains("symbolic link"));
+
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, "regular-secret").unwrap();
+        let mut regular = read_cli_credential_file(&link).unwrap();
+        regular.zeroize();
+        std::fs::remove_file(&link).unwrap();
+        symlink(&target, &link).unwrap();
+        assert!(read_cli_credential_file(&link).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 }

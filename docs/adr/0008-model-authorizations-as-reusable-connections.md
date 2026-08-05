@@ -15,7 +15,7 @@ OAuth Authorization Sessions are short-lived, in-memory native state. Authorizat
 
 Deleting a Monitor removes only that Monitor and its local history and rules. It never automatically deletes or changes the shared Connection. A Connection may be removed locally only after all Monitor references are gone. Removing an app-owned Connection deletes its secure-store secret with rollback protection; removing a CLI-backed Connection deletes only the application's reference and never changes the source credential. Local removal does not claim remote Provider revocation.
 
-Reauthorizing a shared Connection affects all linked Monitors. A user can instead switch one Monitor to another compatible active Connection without mutating the old Connection. Authorization failure belongs to the Connection, while stale/error state, last-success data, retry behavior, and notifications remain observable per Monitor.
+Reauthorizing a shared Connection affects all linked Monitors. A user can instead switch one Monitor to another compatible active Connection without mutating the old Connection. Authorization failure belongs to the Connection, while stale/error state, last-success data, retry behavior, and notifications remain observable per Monitor. Connections are authorization-management objects rather than monitoring targets: no Connection health rates, latency analytics, cooldown history, or operational timeline are collected or presented.
 
 Backup schema 3 preserves non-secret Connection structure and shared relationships but excludes paths, secure-store keys, OAuth session data, tokens, scopes, and raw Provider errors. Imported Connections always require reauthorization.
 

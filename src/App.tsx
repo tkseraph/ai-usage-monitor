@@ -96,7 +96,10 @@ export default function App() {
     if (isTauriRuntime() || !settings.autoRefreshEnabled) return;
     const timer = window.setInterval(() => {
       const now = Date.now();
-      const eligible = monitors.filter((monitor) => !monitor.archived && monitor.autoRefresh && (!monitor.lastAttemptAt || now - new Date(monitor.lastAttemptAt).getTime() >= settings.refreshIntervalMinutes * 60_000));
+      const eligible = monitors.filter((monitor) => !monitor.archived
+        && monitor.autoRefresh
+        && (!monitor.nextRetryAt || new Date(monitor.nextRetryAt).getTime() <= now)
+        && (!monitor.lastAttemptAt || now - new Date(monitor.lastAttemptAt).getTime() >= settings.refreshIntervalMinutes * 60_000));
       eligible.forEach((monitor) => void refreshOne(monitor.id));
     }, 60_000);
     return () => window.clearInterval(timer);

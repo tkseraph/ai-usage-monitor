@@ -21,6 +21,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterErrorKind {
     AuthRequired,
+    PermissionDenied,
     RateLimited,
     Unsupported,
     Temporary,
@@ -47,7 +48,8 @@ impl AdapterError {
         match self.kind {
             AdapterErrorKind::AuthRequired => MonitorStatus::AuthRequired,
             AdapterErrorKind::RateLimited => MonitorStatus::RateLimited,
-            AdapterErrorKind::Unsupported
+            AdapterErrorKind::PermissionDenied
+            | AdapterErrorKind::Unsupported
             | AdapterErrorKind::Temporary
             | AdapterErrorKind::InvalidData => {
                 if has_snapshot {

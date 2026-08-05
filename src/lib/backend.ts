@@ -409,6 +409,11 @@ export const backend = {
 
   async refreshMonitor(id: string): Promise<Monitor> {
     if (isTauriRuntime()) return invoke<Monitor>('refresh_monitor', { id });
+    const beforeRefresh = readDemoMonitors().find((monitor) => monitor.id === id);
+    if (!beforeRefresh) throw new Error('Monitor not found');
+    if (beforeRefresh.nextRetryAt && new Date(beforeRefresh.nextRetryAt).getTime() > Date.now()) {
+      throw new Error(`Browser demo: refresh is paused until ${beforeRefresh.nextRetryAt}`);
+    }
     await pause(650 + Math.random() * 500);
     const monitors = readDemoMonitors();
     const index = monitors.findIndex((monitor) => monitor.id === id);

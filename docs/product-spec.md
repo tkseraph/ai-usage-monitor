@@ -36,6 +36,7 @@ The canonical language is defined in [CONTEXT.md](../CONTEXT.md).
 - A Monitor is one independently refreshable card on exactly one page.
 - A Provider Account may own separate Coding Plan and API Billing Account Monitors.
 - An Authorization Connection is a reusable Provider authorization or approved credential source with an independent lifecycle.
+- A Connection is not a monitoring target: the product does not collect Connection health rates, latency, cooldown history, or operational timelines. Only the minimum authorization state needed for reuse, reauthorization, scheduling eligibility, and safe removal is exposed; retrieval health remains Monitor-scoped.
 - One compatible Authorization Connection may serve multiple Monitors; a Monitor references one Connection at a time.
 - A Credential is secret material consumed by a Connection and is not itself an account, Monitor, or Connection.
 - An OAuth Authorization Session is short-lived in-memory flow state and is never persisted as an account or exposed as token material to the webview.

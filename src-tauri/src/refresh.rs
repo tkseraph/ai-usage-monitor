@@ -8,9 +8,32 @@ use crate::{
 };
 
 pub async fn refresh_monitor_inner(state: AppState, id: String) -> Result<Monitor, String> {
+    refresh_monitor_with_policy(state, id, false).await
+}
+
+pub async fn refresh_monitor_after_authorization(
+    state: AppState,
+    id: String,
+) -> Result<Monitor, String> {
+    refresh_monitor_with_policy(state, id, true).await
+}
+
+async fn refresh_monitor_with_policy(
+    state: AppState,
+    id: String,
+    authorization_just_changed: bool,
+) -> Result<Monitor, String> {
     let record = state.db.get_record(&id)?;
     if record.monitor.archived {
         return Err("Archived monitors cannot be refreshed".into());
+    }
+    if !authorization_just_changed {
+        if let Some(until) = retry_blocked_until(&record.monitor, Utc::now()) {
+            return Err(format!(
+                "Refresh is paused until {} because a retry delay is active",
+                until.to_rfc3339()
+            ));
+        }
     }
     {
         let mut in_flight = state.in_flight.lock().await;
@@ -52,10 +75,7 @@ async fn refresh_monitor_exclusive(
                 &message,
                 &now_text,
                 |failure_count| {
-                    Some(
-                        (now.clone() + Duration::minutes(backoff_minutes(failure_count)))
-                            .to_rfc3339(),
-                    )
+                    Some((now + Duration::minutes(backoff_minutes(failure_count))).to_rfc3339())
                 },
             );
         }
@@ -137,20 +157,32 @@ where
     )
 }
 
+fn retry_blocked_until(
+    monitor: &Monitor,
+    now: chrono::DateTime<Utc>,
+) -> Option<chrono::DateTime<Utc>> {
+    monitor
+        .next_retry_at
+        .as_deref()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.with_timezone(&Utc))
+        .filter(|until| *until > now)
+}
+
 fn next_retry(
     error: &AdapterError,
     now: &chrono::DateTime<Utc>,
     failure_count: u32,
 ) -> Option<String> {
     let seconds = match error.kind {
-        AdapterErrorKind::Unsupported => 24 * 60 * 60,
+        AdapterErrorKind::Unsupported | AdapterErrorKind::PermissionDenied => 24 * 60 * 60,
         AdapterErrorKind::RateLimited => error.retry_after_seconds.unwrap_or(30 * 60).max(60),
         AdapterErrorKind::AuthRequired => 60 * 60,
         AdapterErrorKind::Temporary | AdapterErrorKind::InvalidData => {
             backoff_minutes(failure_count) as u64 * 60
         }
     };
-    Some((now.clone() + Duration::seconds(seconds.min(24 * 60 * 60) as i64)).to_rfc3339())
+    Some((*now + Duration::seconds(seconds.min(24 * 60 * 60) as i64)).to_rfc3339())
 }
 
 fn backoff_minutes(failure_count: u32) -> i64 {
@@ -202,6 +234,48 @@ mod tests {
             credential_path: Some("env://DEEPSEEK_API_KEY".into()),
             credential_store_key: None,
         }
+    }
+
+    #[test]
+    fn monitor_retry_gate_blocks_only_until_the_recorded_time() {
+        let mut monitor = shared_record("monitor-a", false, 42.0).monitor;
+        monitor.next_retry_at = Some("2026-08-05T01:00:00Z".into());
+        let before = chrono::DateTime::parse_from_rfc3339("2026-08-05T00:59:59Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let at = chrono::DateTime::parse_from_rfc3339("2026-08-05T01:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            retry_blocked_until(&monitor, before).map(|value| value.to_rfc3339()),
+            Some("2026-08-05T01:00:00+00:00".into())
+        );
+        assert!(retry_blocked_until(&monitor, at).is_none());
+
+        monitor.next_retry_at = Some("invalid-provider-time".into());
+        assert!(retry_blocked_until(&monitor, before).is_none());
+    }
+
+    #[test]
+    fn retry_schedule_honors_provider_delay_and_bounded_backoff() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-08-05T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let rate_limited = AdapterError {
+            kind: AdapterErrorKind::RateLimited,
+            message: "rate limited".into(),
+            retry_after_seconds: Some(90),
+        };
+        assert_eq!(
+            next_retry(&rate_limited, &now, 1).as_deref(),
+            Some("2026-08-05T00:01:30+00:00")
+        );
+        assert_eq!(backoff_minutes(1), 30);
+        assert_eq!(backoff_minutes(2), 60);
+        assert_eq!(backoff_minutes(3), 120);
+        assert_eq!(backoff_minutes(4), 240);
+        assert_eq!(backoff_minutes(5), 360);
+        assert_eq!(backoff_minutes(20), 360);
     }
 
     #[test]

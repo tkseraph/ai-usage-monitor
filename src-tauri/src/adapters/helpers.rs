@@ -25,13 +25,17 @@ pub async fn checked(
         .headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
+        .and_then(|value| parse_retry_after(value, Utc::now()));
     let (kind, message) = match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => (
+        StatusCode::UNAUTHORIZED => (
             AdapterErrorKind::AuthRequired,
             format!(
                 "{provider} rejected the credential; reconnect or refresh the original CLI login"
             ),
+        ),
+        StatusCode::FORBIDDEN => (
+            AdapterErrorKind::PermissionDenied,
+            format!("{provider} accepted the credential but denied access to usage data"),
         ),
         StatusCode::TOO_MANY_REQUESTS => (
             AdapterErrorKind::RateLimited,
@@ -51,6 +55,18 @@ pub async fn checked(
         message,
         retry_after_seconds,
     })
+}
+
+fn parse_retry_after(value: &str, now: DateTime<Utc>) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds);
+    }
+    let retry_at = DateTime::parse_from_rfc2822(value)
+        .ok()?
+        .with_timezone(&Utc);
+    let seconds = retry_at.signed_duration_since(now).num_seconds();
+    Some(u64::try_from(seconds.max(0)).unwrap_or(u64::MAX))
 }
 
 pub async fn json(response: Response, provider: &str) -> Result<Value, AdapterError> {
@@ -156,4 +172,37 @@ pub fn reset_at(data: &Value) -> (Option<String>, Option<bool>) {
 
 pub fn safe_percent(value: f64) -> f64 {
     value.clamp(0.0, 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_retry_after_delta_seconds_and_http_dates() {
+        let now = DateTime::parse_from_rfc3339("2015-10-21T07:27:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(parse_retry_after("120", now), Some(120));
+        assert_eq!(
+            parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT", now),
+            Some(60)
+        );
+        assert_eq!(
+            parse_retry_after("Wed, 21 Oct 2015 07:26:00 GMT", now),
+            Some(0)
+        );
+        assert_eq!(parse_retry_after("not-a-retry-time", now), None);
+    }
+
+    #[test]
+    fn keeps_permission_denial_distinct_from_authentication_failure() {
+        let denied = AdapterError {
+            kind: AdapterErrorKind::PermissionDenied,
+            message: "Provider denied usage access".into(),
+            retry_after_seconds: None,
+        };
+        assert_eq!(denied.status(false), crate::models::MonitorStatus::Error);
+        assert_eq!(denied.status(true), crate::models::MonitorStatus::Stale);
+    }
 }

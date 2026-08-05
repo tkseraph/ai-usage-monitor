@@ -18,6 +18,7 @@ use super::{pkce::PkceMaterial, token::OAuthTokenBundle};
 
 const SESSION_ID_BYTES: usize = 32;
 const MAX_PENDING_SESSIONS: usize = 32;
+const MAX_RETAINED_SESSIONS: usize = 128;
 const TERMINAL_RETENTION_MINUTES: i64 = 10;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -170,8 +171,7 @@ impl OAuthSessionManager {
     ) -> Result<BrowserSessionStart, String> {
         let now = Utc::now();
         let mut sessions = self.lock()?;
-        prune_sessions(&mut sessions, now);
-        ensure_session_capacity(&sessions)?;
+        prepare_session_slot(&mut sessions, now)?;
 
         let id = opaque_session_id();
         let pkce = PkceMaterial::generate();
@@ -219,8 +219,7 @@ impl OAuthSessionManager {
         }
         let now = Utc::now();
         let mut sessions = self.lock()?;
-        prune_sessions(&mut sessions, now);
-        ensure_session_capacity(&sessions)?;
+        prepare_session_slot(&mut sessions, now)?;
 
         let id = opaque_session_id();
         let cancellation = OAuthCancellation::new();
@@ -261,7 +260,7 @@ impl OAuthSessionManager {
         let session = sessions
             .get_mut(session_id)
             .ok_or_else(|| "OAuth authorization session not found".to_string())?;
-        if session.phase != OAuthSessionPhase::Completed {
+        if !is_terminal_phase(session.phase) {
             session.phase = OAuthSessionPhase::Cancelled;
             session.error_category = None;
             session.cancellation.cancel();
@@ -345,8 +344,8 @@ impl OAuthSessionManager {
         let session = sessions
             .get_mut(session_id)
             .ok_or_else(|| "OAuth authorization session not found".to_string())?;
-        if session.phase == OAuthSessionPhase::Completed {
-            return Err("The OAuth session is already complete".into());
+        if is_terminal_phase(session.phase) {
+            return Err("The OAuth session is no longer pending".into());
         }
         session.phase = phase;
         session.error_category = Some(category);
@@ -460,8 +459,32 @@ impl OAuthSession {
     }
 }
 
+fn prepare_session_slot(
+    sessions: &mut HashMap<String, OAuthSession>,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    prune_sessions(sessions, now);
+    ensure_session_capacity(sessions)?;
+    while sessions.len() >= MAX_RETAINED_SESSIONS {
+        let Some(oldest_terminal_id) = sessions
+            .iter()
+            .filter(|(_, session)| is_terminal_phase(session.phase))
+            .min_by_key(|(_, session)| session.expires_at)
+            .map(|(id, _)| id.clone())
+        else {
+            return Err("Too many OAuth authorization sessions are active".into());
+        };
+        sessions.remove(&oldest_terminal_id);
+    }
+    Ok(())
+}
+
 fn ensure_session_capacity(sessions: &HashMap<String, OAuthSession>) -> Result<(), String> {
-    if sessions.len() >= MAX_PENDING_SESSIONS {
+    let pending = sessions
+        .values()
+        .filter(|session| !is_terminal_phase(session.phase))
+        .count();
+    if pending >= MAX_PENDING_SESSIONS {
         Err("Too many OAuth authorization sessions are active".into())
     } else {
         Ok(())
@@ -469,17 +492,24 @@ fn ensure_session_capacity(sessions: &HashMap<String, OAuthSession>) -> Result<(
 }
 
 fn prune_sessions(sessions: &mut HashMap<String, OAuthSession>, now: DateTime<Utc>) {
+    for session in sessions.values_mut() {
+        session.expire_if_needed(now);
+    }
     sessions.retain(|_, session| {
-        let terminal = matches!(
-            session.phase,
-            OAuthSessionPhase::Completed
-                | OAuthSessionPhase::Cancelled
-                | OAuthSessionPhase::Denied
-                | OAuthSessionPhase::Expired
-                | OAuthSessionPhase::Failed
-        );
-        !terminal || now < session.expires_at + Duration::minutes(TERMINAL_RETENTION_MINUTES)
+        !is_terminal_phase(session.phase)
+            || now < session.expires_at + Duration::minutes(TERMINAL_RETENTION_MINUTES)
     });
+}
+
+fn is_terminal_phase(phase: OAuthSessionPhase) -> bool {
+    matches!(
+        phase,
+        OAuthSessionPhase::Completed
+            | OAuthSessionPhase::Cancelled
+            | OAuthSessionPhase::Denied
+            | OAuthSessionPhase::Expired
+            | OAuthSessionPhase::Failed
+    )
 }
 
 fn normalized_lifetime(lifetime: Duration) -> Duration {
@@ -587,6 +617,138 @@ mod tests {
             })
             .is_err());
         assert!(!persisted);
+    }
+
+    #[test]
+    fn cancelled_session_cannot_be_overwritten_by_a_late_failure() {
+        let manager = OAuthSessionManager::default();
+        let start = manager
+            .start_browser(
+                ProviderId::Anthropic,
+                MonitorType::Coding,
+                Duration::minutes(5),
+            )
+            .unwrap();
+        manager.cancel(&start.view.session_id).unwrap();
+        assert!(manager
+            .fail(
+                &start.view.session_id,
+                OAuthSessionPhase::Failed,
+                OAuthErrorCategory::Provider,
+            )
+            .is_err());
+        assert_eq!(
+            manager.inspect(&start.view.session_id).unwrap().phase,
+            OAuthSessionPhase::Cancelled
+        );
+    }
+
+    #[test]
+    fn expired_abandoned_sessions_do_not_permanently_exhaust_capacity() {
+        let manager = OAuthSessionManager::default();
+        for _ in 0..MAX_PENDING_SESSIONS {
+            manager
+                .start_browser(
+                    ProviderId::Openai,
+                    MonitorType::Coding,
+                    Duration::minutes(5),
+                )
+                .unwrap();
+        }
+        assert!(manager
+            .start_browser(
+                ProviderId::Openai,
+                MonitorType::Coding,
+                Duration::minutes(5),
+            )
+            .is_err());
+
+        {
+            let mut sessions = manager.lock().unwrap();
+            let expired_at = Utc::now() - Duration::minutes(20);
+            for session in sessions.values_mut() {
+                session.expires_at = expired_at;
+            }
+        }
+        assert!(manager
+            .start_browser(
+                ProviderId::Openai,
+                MonitorType::Coding,
+                Duration::minutes(5),
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn retained_terminal_sessions_are_bounded_and_do_not_block_new_flows() {
+        let manager = OAuthSessionManager::default();
+        for _ in 0..(MAX_RETAINED_SESSIONS + 16) {
+            let start = manager
+                .start_browser(
+                    ProviderId::Google,
+                    MonitorType::Coding,
+                    Duration::minutes(5),
+                )
+                .unwrap();
+            manager.cancel(&start.view.session_id).unwrap();
+        }
+        assert!(manager.lock().unwrap().len() <= MAX_RETAINED_SESSIONS);
+        assert!(manager
+            .start_browser(
+                ProviderId::Google,
+                MonitorType::Coding,
+                Duration::minutes(5),
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn finalization_winning_the_race_completes_before_late_cancellation() {
+        let manager = OAuthSessionManager::default();
+        let start = manager
+            .start_browser(
+                ProviderId::Google,
+                MonitorType::Coding,
+                Duration::minutes(5),
+            )
+            .unwrap();
+        manager.begin_exchange(&start.view.session_id).unwrap();
+        manager
+            .complete_exchange(
+                &start.view.session_id,
+                OAuthTokenBundle::new("access-secret".into(), None, None, None),
+                None,
+            )
+            .unwrap();
+
+        let session_id = start.view.session_id.clone();
+        let finalize_manager = manager.clone();
+        let (persist_started_tx, persist_started_rx) = std::sync::mpsc::channel();
+        let (persist_release_tx, persist_release_rx) = std::sync::mpsc::channel();
+        let finalizer = std::thread::spawn(move || {
+            finalize_manager.finalize_ready(&session_id, |_| {
+                persist_started_tx.send(()).unwrap();
+                persist_release_rx.recv().unwrap();
+                Ok(())
+            })
+        });
+        persist_started_rx.recv().unwrap();
+
+        let cancel_manager = manager.clone();
+        let cancel_session_id = start.view.session_id.clone();
+        let canceller =
+            std::thread::spawn(move || cancel_manager.cancel(&cancel_session_id).unwrap());
+        persist_release_tx.send(()).unwrap();
+
+        finalizer.join().unwrap().unwrap();
+        assert_eq!(
+            canceller.join().unwrap().phase,
+            OAuthSessionPhase::Completed
+        );
+        assert_eq!(
+            manager.inspect(&start.view.session_id).unwrap().phase,
+            OAuthSessionPhase::Completed
+        );
     }
 
     #[test]

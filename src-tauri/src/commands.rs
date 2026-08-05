@@ -23,7 +23,7 @@ use crate::{
         OAuthCapability, ProviderId, ReauthorizeMonitorInput, SetAlertRuleInput, SourceKind,
         SwitchMonitorConnectionInput,
     },
-    refresh::refresh_monitor_inner,
+    refresh::{refresh_monitor_after_authorization, refresh_monitor_inner},
     state::AppState,
 };
 
@@ -215,7 +215,7 @@ pub async fn switch_monitor_connection(
         &input.connection_id,
         &Utc::now().to_rfc3339(),
     )?;
-    refresh_monitor_inner(state.inner().clone(), input.monitor_id).await
+    refresh_monitor_after_authorization(state.inner().clone(), input.monitor_id).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -569,7 +569,7 @@ pub async fn reauthorize_monitor(
     let ids = state.db.list_ids_by_connection(&record.connection_id)?;
     let _ = join_all(
         ids.into_iter()
-            .map(|id| refresh_monitor_inner(state.inner().clone(), id)),
+            .map(|id| refresh_monitor_after_authorization(state.inner().clone(), id)),
     )
     .await;
     state
