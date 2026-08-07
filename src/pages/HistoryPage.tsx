@@ -19,12 +19,14 @@ export function HistoryPage({ monitors, history, onClearHistory }: { monitors: M
     .map((point) => ({
       ...point,
       label: new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit' }).format(new Date(point.capturedAt)),
-      value: selected?.monitorType === 'coding' ? point.remainingPercent : point.balance,
+      value: selected?.monitorType === 'coding'
+        ? (point.remainingPercent === undefined ? undefined : 100 - point.remainingPercent)
+        : point.balance,
     })), [history, locale, selected]);
 
   const exportCsv = () => {
     if (!selected) return;
-    const rows = [['captured_at', 'status', selected.monitorType === 'coding' ? 'remaining_percent' : 'balance'], ...points.map((point) => [point.capturedAt, point.status, point.value ?? ''])];
+    const rows = [['captured_at', 'status', selected.monitorType === 'coding' ? 'used_percent' : 'balance'], ...points.map((point) => [point.capturedAt, point.status, point.value ?? ''])];
     const blob = new Blob([rows.map((row) => row.join(',')).join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
@@ -81,9 +83,9 @@ export function HistoryPage({ monitors, history, onClearHistory }: { monitors: M
               <header className="chart-panel__header">
                 <div><span className="eyebrow">{PROVIDER_MAP[selected.provider].name}</span><h2>{selected.accountName}</h2></div>
                 <div className="chart-current">
-                  <span>{selected.monitorType === 'coding' ? t('remaining') : selected.billingMode === 'prepaid' ? t('balance') : t('cycleSpend')}</span>
+                  <span>{selected.monitorType === 'coding' ? t('used') : selected.billingMode === 'prepaid' ? t('balance') : t('cycleSpend')}</span>
                   <strong>{selected.monitorType === 'coding'
-                    ? `${selected.usageWindows[0]?.remainingPercent ?? '—'}%`
+                    ? (selected.usageWindows[0]?.remainingPercent === undefined ? '—' : `${100 - (selected.usageWindows[0]?.remainingPercent ?? 0)}%`)
                     : formatMoney(selected.balance ?? selected.cycleSpend, selected.currency, locale)}</strong>
                 </div>
               </header>
@@ -97,7 +99,7 @@ export function HistoryPage({ monitors, history, onClearHistory }: { monitors: M
                       <Tooltip
                         contentStyle={{ background: 'var(--surface-raised)', border: '1px solid var(--border)', borderRadius: 12, boxShadow: 'var(--shadow-lg)' }}
                         labelStyle={{ color: 'var(--text-muted)', marginBottom: 6 }}
-                        formatter={(value: number) => [selected.monitorType === 'coding' ? `${value.toFixed(0)}%` : formatMoney(value, selected.currency, locale), selected.monitorType === 'coding' ? t('remaining') : t('balance')]}
+                        formatter={(value: number) => [selected.monitorType === 'coding' ? `${value.toFixed(0)}%` : formatMoney(value, selected.currency, locale), selected.monitorType === 'coding' ? t('used') : t('balance')]}
                       />
                       <Line type="monotone" dataKey="value" stroke={PROVIDER_MAP[selected.provider].accent} strokeWidth={2.5} dot={false} activeDot={{ r: 5, strokeWidth: 0 }} connectNulls />
                     </LineChart>
