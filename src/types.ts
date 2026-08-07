@@ -48,6 +48,13 @@ export type DelegatedCliOAuthPhase =
   | 'failed';
 export type DelegatedCliOAuthErrorCategory =
   | 'launch_failed'
+  | 'runtime_unavailable'
+  | 'already_authenticated'
+  | 'interactive_terminal_required'
+  | 'device_auth_unavailable'
+  | 'network_unavailable'
+  | 'browser_launch_failed'
+  | 'security_rejected'
   | 'authorization_failed'
   | 'timed_out';
 
@@ -148,6 +155,8 @@ export interface Monitor {
   archived: boolean;
   connectionId?: string;
   credentialSource?: string;
+  resetCreditCount?: number;
+  resetCreditExpiries?: string[];
 }
 
 export interface HistoryPoint {
@@ -177,6 +186,7 @@ export interface CredentialCandidate {
   path: string;
   kind: string;
   provider: ProviderId;
+  oauthEligible: boolean;
 }
 
 export interface CreateMonitorInput {

@@ -60,6 +60,13 @@ pub enum DelegatedCliOAuthPhase {
 #[serde(rename_all = "snake_case")]
 pub enum DelegatedCliOAuthErrorCategory {
     LaunchFailed,
+    RuntimeUnavailable,
+    AlreadyAuthenticated,
+    InteractiveTerminalRequired,
+    DeviceAuthUnavailable,
+    NetworkUnavailable,
+    BrowserLaunchFailed,
+    SecurityRejected,
     AuthorizationFailed,
     TimedOut,
 }
@@ -118,7 +125,7 @@ const ANTHROPIC: DelegatedCliDefinition = DelegatedCliDefinition {
     args: &["auth", "login", "--claudeai"],
     flow: DelegatedCliOAuthFlow::Browser,
     launch_supported: true,
-    allowed_hosts: &["anthropic.com", "claude.ai"],
+    allowed_hosts: &["anthropic.com", "claude.ai", "claude.com"],
     home_candidates: &[".local/bin/claude"],
     absolute_candidates: &["/opt/homebrew/bin/claude", "/usr/local/bin/claude"],
 };
@@ -412,6 +419,16 @@ pub async fn run_delegated_cli_authorization(
 ) {
     let session_id = start.view.session_id.clone();
     let provider = start.view.provider;
+
+    #[cfg(target_os = "macos")]
+    if macos_rejects_executable(&start.executable).await {
+        manager.fail(
+            &session_id,
+            DelegatedCliOAuthErrorCategory::SecurityRejected,
+        );
+        return;
+    }
+
     let mut command = Command::new(&start.executable);
     command
         .args(start.definition.args)
@@ -421,6 +438,12 @@ pub async fn run_delegated_cli_authorization(
         .kill_on_drop(true)
         .env("NO_COLOR", "1")
         .env("CLICOLOR", "0");
+    configure_cli_environment(&mut command, start.definition, &start.executable);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.as_std_mut().process_group(0);
+    }
     if let Some(home) = dirs::home_dir() {
         command.current_dir(home);
     }
@@ -452,11 +475,11 @@ pub async fn run_delegated_cli_authorization(
     loop {
         tokio::select! {
             _ = start.cancellation.cancelled() => {
-                let _ = child.kill().await;
+                terminate_process_tree(&mut child).await;
                 return;
             }
             _ = &mut lifetime => {
-                let _ = child.kill().await;
+                terminate_process_tree(&mut child).await;
                 manager.fail(&session_id, DelegatedCliOAuthErrorCategory::TimedOut);
                 return;
             }
@@ -466,9 +489,17 @@ pub async fn run_delegated_cli_authorization(
                     output.zeroize();
                     let mut browser_opened = false;
                     if let Some(url) = presentation.authorization_url {
-                        if !inspector.browser_opened {
-                            inspector.browser_opened = true;
+                        if !inspector.browser_attempted {
+                            inspector.browser_attempted = true;
                             browser_opened = open_system_browser(&app, url.as_str()).await;
+                            if !browser_opened {
+                                terminate_process_tree(&mut child).await;
+                                manager.fail(
+                                    &session_id,
+                                    DelegatedCliOAuthErrorCategory::BrowserLaunchFailed,
+                                );
+                                return;
+                            }
                         }
                     }
                     manager.update_presentation(
@@ -486,14 +517,17 @@ pub async fn run_delegated_cli_authorization(
                         sleep(StdDuration::from_millis(250)).await;
                         let candidate_count = detect_credentials(provider)
                             .into_iter()
-                            .filter(|candidate| !candidate.path.starts_with("env://"))
+                            .filter(|candidate| candidate.oauth_eligible)
                             .count();
                         manager.complete(&session_id, candidate_count);
                     }
-                    Ok(_) => manager.fail(
-                        &session_id,
-                        DelegatedCliOAuthErrorCategory::AuthorizationFailed,
-                    ),
+                    Ok(_) => {
+                        drain_output_for_classification(&mut output_rx, &mut inspector).await;
+                        manager.fail(
+                            &session_id,
+                            inspector.failure_category(),
+                        );
+                    }
                     Err(_) => manager.fail(
                         &session_id,
                         DelegatedCliOAuthErrorCategory::LaunchFailed,
@@ -525,10 +559,49 @@ where
     });
 }
 
+async fn drain_output_for_classification(
+    receiver: &mut mpsc::Receiver<Vec<u8>>,
+    inspector: &mut OutputInspector,
+) {
+    let drain = async {
+        while let Some(mut output) = receiver.recv().await {
+            inspector.append(&output);
+            output.zeroize();
+        }
+    };
+    let _ = timeout(StdDuration::from_millis(200), drain).await;
+}
+
+async fn terminate_process_tree(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(process_id) = child.id() {
+        if let Ok(process_group) = i32::try_from(process_id) {
+            // Every delegated CLI is placed in its own process group before spawn. Terminating
+            // the group prevents a Node launcher from leaving its native CLI child running.
+            unsafe {
+                libc::kill(-process_group, libc::SIGTERM);
+            }
+            if timeout(StdDuration::from_secs(2), child.wait())
+                .await
+                .is_ok()
+            {
+                return;
+            }
+            unsafe {
+                libc::kill(-process_group, libc::SIGKILL);
+            }
+            let _ = child.wait().await;
+            return;
+        }
+    }
+
+    let _ = child.kill().await;
+}
+
 #[derive(Default)]
 struct OutputInspector {
     buffer: Vec<u8>,
-    browser_opened: bool,
+    browser_attempted: bool,
     user_code: Option<String>,
 }
 
@@ -538,7 +611,7 @@ struct OutputPresentation {
 }
 
 impl OutputInspector {
-    fn inspect(&mut self, provider: ProviderId, output: &[u8]) -> OutputPresentation {
+    fn append(&mut self, output: &[u8]) {
         if self.buffer.len() + output.len() > OUTPUT_BUFFER_LIMIT {
             let keep_from = self.buffer.len().saturating_sub(OUTPUT_TAIL_BYTES);
             let mut tail = self.buffer.split_off(keep_from);
@@ -546,7 +619,12 @@ impl OutputInspector {
             self.buffer.append(&mut tail);
         }
         self.buffer.extend_from_slice(output);
-        let text = String::from_utf8_lossy(&self.buffer);
+    }
+
+    fn inspect(&mut self, provider: ProviderId, output: &[u8]) -> OutputPresentation {
+        self.append(output);
+        let raw_text = String::from_utf8_lossy(&self.buffer);
+        let text = strip_ansi_sequences(&raw_text);
         let authorization_url = extract_allowed_url(provider, &text);
         let user_code = extract_user_code(&text);
         if user_code.is_some() {
@@ -557,6 +635,10 @@ impl OutputInspector {
             user_code: user_code.or_else(|| self.user_code.clone()),
         }
     }
+
+    fn failure_category(&self) -> DelegatedCliOAuthErrorCategory {
+        classify_failure_output(&String::from_utf8_lossy(&self.buffer))
+    }
 }
 
 impl Drop for OutputInspector {
@@ -565,6 +647,87 @@ impl Drop for OutputInspector {
         if let Some(code) = self.user_code.as_mut() {
             code.zeroize();
         }
+    }
+}
+
+fn strip_ansi_sequences(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '\u{1b}' {
+            cleaned.push(character);
+            continue;
+        }
+
+        match characters.next() {
+            Some('[') => {
+                // ECMA-48 control sequence introducer. The sequence ends at the first final
+                // byte in the ASCII 0x40..=0x7e range.
+                for next in characters.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                // Operating-system command sequence, terminated by BEL or ESC + backslash.
+                while let Some(next) = characters.next() {
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\u{1b}' && characters.peek() == Some(&'\\') {
+                        characters.next();
+                        break;
+                    }
+                }
+            }
+            Some(_) | None => {}
+        }
+    }
+    cleaned
+}
+
+fn classify_failure_output(text: &str) -> DelegatedCliOAuthErrorCategory {
+    let normalized = text.to_ascii_lowercase();
+    let contains_any = |needles: &[&str]| needles.iter().any(|needle| normalized.contains(needle));
+
+    if contains_any(&[
+        "env: node: no such file",
+        "node: command not found",
+        "'node' is not recognized",
+        "missing optional dependency",
+    ]) {
+        DelegatedCliOAuthErrorCategory::RuntimeUnavailable
+    } else if contains_any(&[
+        "already logged in",
+        "already authenticated",
+        "currently logged in",
+    ]) {
+        DelegatedCliOAuthErrorCategory::AlreadyAuthenticated
+    } else if contains_any(&[
+        "requires a tty",
+        "not a terminal",
+        "interactive terminal",
+        "stdin is not a terminal",
+    ]) {
+        DelegatedCliOAuthErrorCategory::InteractiveTerminalRequired
+    } else if contains_any(&[
+        "device code login is not enabled",
+        "device auth is not enabled",
+        "device authorization is not available",
+    ]) {
+        DelegatedCliOAuthErrorCategory::DeviceAuthUnavailable
+    } else if contains_any(&[
+        "connection refused",
+        "failed to connect",
+        "network error",
+        "dns error",
+        "name or service not known",
+        "temporary failure in name resolution",
+    ]) {
+        DelegatedCliOAuthErrorCategory::NetworkUnavailable
+    } else {
+        DelegatedCliOAuthErrorCategory::AuthorizationFailed
     }
 }
 
@@ -625,6 +788,40 @@ fn extract_user_code(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+#[cfg(target_os = "macos")]
+async fn macos_rejects_executable(executable: &Path) -> bool {
+    let result = timeout(
+        StdDuration::from_secs(5),
+        Command::new("/usr/sbin/spctl")
+            .args(["--assess", "--type", "execute", "--verbose=4"])
+            .arg(executable)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await;
+    let Ok(Ok(mut output)) = result else {
+        return false;
+    };
+
+    let mut assessment = Vec::with_capacity(output.stdout.len() + output.stderr.len());
+    assessment.append(&mut output.stdout);
+    assessment.append(&mut output.stderr);
+    let rejected = macos_assessment_is_security_rejection(&String::from_utf8_lossy(&assessment));
+    assessment.zeroize();
+    rejected
+}
+
+#[cfg(target_os = "macos")]
+fn macos_assessment_is_security_rejection(assessment: &str) -> bool {
+    let normalized = assessment.to_ascii_lowercase();
+    normalized.contains("cssmerr_tp_cert_revoked")
+        || normalized.contains("certificate revoked")
+        || normalized.contains("contains malware")
+        || normalized.contains("will damage your computer")
+}
+
 async fn open_system_browser(_app: &AppHandle, url: &str) -> bool {
     let parsed = match Url::parse(url) {
         Ok(parsed) if parsed.scheme() == "https" => parsed,
@@ -660,6 +857,72 @@ async fn open_system_browser(_app: &AppHandle, url: &str) -> bool {
     )
 }
 
+fn configure_cli_environment(
+    command: &mut Command,
+    definition: &DelegatedCliDefinition,
+    executable: &Path,
+) {
+    let mut directories = Vec::<PathBuf>::new();
+
+    // The official Codex npm launcher prepends this sidecar directory before starting its
+    // native binary. Preserve the same environment when we bypass that launcher.
+    if definition.executable_name == "codex" {
+        if let Some(parent) = executable.parent().and_then(Path::parent) {
+            let sidecar_path = parent.join("path");
+            if sidecar_path.is_dir() {
+                directories.push(sidecar_path);
+            }
+        }
+        command.env("CODEX_MANAGED_BY_NPM", "1");
+    }
+
+    // Claude Code normally opens the authorization URL itself. In the app-managed launch path,
+    // suppress that first open on Unix so Rust can validate the emitted URL against the Provider
+    // allowlist and open it exactly once in the system browser.
+    if definition.flow == DelegatedCliOAuthFlow::Browser {
+        #[cfg(target_os = "macos")]
+        command.env("BROWSER", "/usr/bin/false");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        command.env("BROWSER", "/bin/false");
+    }
+
+    if let Some(parent) = executable.parent() {
+        directories.push(parent.to_path_buf());
+    }
+    if let Some(home) = dirs::home_dir() {
+        directories.push(home.join(".local/bin"));
+        directories.push(home.join(".npm-global/bin"));
+        #[cfg(windows)]
+        if let Ok(app_data) = env::var("APPDATA") {
+            directories.push(PathBuf::from(app_data).join("npm"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        directories.push(PathBuf::from("/opt/homebrew/bin"));
+        directories.push(PathBuf::from("/usr/local/bin"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        directories.push(PathBuf::from("/usr/local/bin"));
+        directories.push(PathBuf::from("/usr/bin"));
+        directories.push(PathBuf::from("/bin"));
+    }
+    if let Some(path) = env::var_os("PATH") {
+        directories.extend(env::split_paths(&path));
+    }
+
+    let mut unique_directories = Vec::new();
+    for directory in directories {
+        if !unique_directories.contains(&directory) {
+            unique_directories.push(directory);
+        }
+    }
+    if let Ok(path) = env::join_paths(unique_directories) {
+        command.env("PATH", path);
+    }
+}
+
 fn resolve_executable(definition: &DelegatedCliDefinition) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(home) = dirs::home_dir() {
@@ -689,17 +952,107 @@ fn resolve_executable(definition: &DelegatedCliDefinition) -> Option<PathBuf> {
             }
         }
     }
-    candidates
+    let launcher = candidates
         .into_iter()
-        .find(|candidate| executable_is_file(candidate))
+        .find(|candidate| executable_is_file(candidate))?;
+
+    if definition.executable_name == "codex" {
+        // Codex's npm JavaScript launcher requires `node` on PATH and some releases can miss a
+        // native child's very fast exit event. Finder-launched desktop apps commonly have a
+        // minimal PATH, so prefer the official native binary shipped inside that same installed
+        // Codex package. No OAuth identity or credential handling is copied into this app.
+        if let Some(native) = resolve_codex_native_executable(&launcher) {
+            return Some(native);
+        }
+    }
+    Some(launcher)
+}
+
+fn resolve_codex_native_executable(launcher: &Path) -> Option<PathBuf> {
+    let launcher = launcher.canonicalize().ok()?;
+    if launcher
+        .extension()
+        .and_then(|extension| extension.to_str())
+        != Some("js")
+    {
+        return None;
+    }
+    let package_root = launcher.parent()?.parent()?;
+    let (platform_package, target_triple, binary_name) = codex_platform_layout()?;
+    let mut vendor_roots = vec![package_root.join("vendor")];
+    vendor_roots.push(
+        package_root
+            .join("node_modules")
+            .join("@openai")
+            .join(platform_package)
+            .join("vendor"),
+    );
+    if let Some(scope_root) = package_root.parent() {
+        vendor_roots.push(scope_root.join(platform_package).join("vendor"));
+    }
+
+    for vendor_root in vendor_roots {
+        for binary_directory in ["codex", "bin"] {
+            let candidate = vendor_root
+                .join(target_triple)
+                .join(binary_directory)
+                .join(binary_name);
+            if executable_is_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn codex_platform_layout() -> Option<(&'static str, &'static str, &'static str)> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        return Some(("codex-darwin-arm64", "aarch64-apple-darwin", "codex"));
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        return Some(("codex-darwin-x64", "x86_64-apple-darwin", "codex"));
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        return Some(("codex-linux-arm64", "aarch64-unknown-linux-musl", "codex"));
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        return Some(("codex-linux-x64", "x86_64-unknown-linux-musl", "codex"));
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        return Some(("codex-win32-arm64", "aarch64-pc-windows-msvc", "codex.exe"));
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        return Some(("codex-win32-x64", "x86_64-pc-windows-msvc", "codex.exe"));
+    }
+    #[allow(unreachable_code)]
+    None
 }
 
 fn executable_is_file(path: &Path) -> bool {
-    path.canonicalize()
-        .ok()
-        .and_then(|resolved| resolved.metadata().ok())
-        .map(|metadata| metadata.is_file())
-        .unwrap_or(false)
+    let Ok(resolved) = path.canonicalize() else {
+        return false;
+    };
+    let Ok(metadata) = resolved.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 fn prepare_session_slot(
@@ -807,6 +1160,22 @@ mod tests {
         let text = "Ignore http://auth.openai.com/device and https://evil.example/openai. Open https://auth.openai.com/codex/device?state=opaque now.";
         let url = extract_allowed_url(ProviderId::Openai, text).unwrap();
         assert_eq!(url.host_str(), Some("auth.openai.com"));
+        assert_eq!(
+            extract_allowed_url(
+                ProviderId::Anthropic,
+                "If the browser did not open, visit: https://claude.com/oauth/authorize?state=opaque"
+            )
+            .and_then(|url| url.host_str().map(str::to_owned)),
+            Some("claude.com".into())
+        );
+        assert_eq!(
+            extract_allowed_url(
+                ProviderId::Moonshot,
+                "Open https://www.kimi.com/device and enter ABCD-EFGH"
+            )
+            .and_then(|url| url.host_str().map(str::to_owned)),
+            Some("www.kimi.com".into())
+        );
         assert!(extract_allowed_url(
             ProviderId::Anthropic,
             "https://auth.openai.com/codex/device"
@@ -825,6 +1194,80 @@ mod tests {
             Some("ABCD-EFGH".into())
         );
         assert_eq!(extract_user_code("lower-case-code"), None);
+        let styled = strip_ansi_sequences("code: \u{1b}[1mABCD-EFGHI\u{1b}[0m");
+        assert_eq!(extract_user_code(&styled), Some("ABCD-EFGHI".into()));
+    }
+
+    #[test]
+    fn classifies_reviewed_cli_failures_without_returning_raw_output() {
+        assert_eq!(
+            classify_failure_output("env: node: No such file or directory"),
+            DelegatedCliOAuthErrorCategory::RuntimeUnavailable
+        );
+        assert_eq!(
+            classify_failure_output("device code login is not enabled for this Codex server"),
+            DelegatedCliOAuthErrorCategory::DeviceAuthUnavailable
+        );
+        assert_eq!(
+            classify_failure_output("Already logged in with ChatGPT"),
+            DelegatedCliOAuthErrorCategory::AlreadyAuthenticated
+        );
+        assert_eq!(
+            classify_failure_output("request failed: connection refused"),
+            DelegatedCliOAuthErrorCategory::NetworkUnavailable
+        );
+        assert_eq!(
+            classify_failure_output("provider-specific secret detail"),
+            DelegatedCliOAuthErrorCategory::AuthorizationFailed
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn recognizes_revoked_macos_cli_signatures_without_exposing_assessment_output() {
+        assert!(macos_assessment_is_security_rejection(
+            "/official/codex: CSSMERR_TP_CERT_REVOKED"
+        ));
+        assert!(!macos_assessment_is_security_rejection(
+            "/official/codex: rejected (the code is valid but does not seem to be an app)"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_native_binary_from_the_installed_codex_package() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let root = env::temp_dir().join(format!("delegated-codex-{}", opaque_session_id()));
+        let package_root = root.join("codex");
+        let launcher = package_root.join("bin/codex.js");
+        let (platform_package, target_triple, binary_name) = codex_platform_layout().unwrap();
+        let native = package_root
+            .join("node_modules/@openai")
+            .join(platform_package)
+            .join("vendor")
+            .join(target_triple)
+            .join("codex")
+            .join(binary_name);
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        fs::create_dir_all(native.parent().unwrap()).unwrap();
+        fs::write(&launcher, "#!/usr/bin/env node\n").unwrap();
+        fs::write(&native, "mock native binary").unwrap();
+        let mut permissions = fs::metadata(&launcher).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&launcher, permissions).unwrap();
+        let mut permissions = fs::metadata(&native).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&native, permissions).unwrap();
+
+        assert_eq!(
+            resolve_codex_native_executable(&launcher)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            native.canonicalize().unwrap()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

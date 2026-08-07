@@ -23,7 +23,7 @@ use crate::{
         OAuthCapability, ProviderId, ReauthorizeMonitorInput, SetAlertRuleInput, SourceKind,
         SwitchMonitorConnectionInput,
     },
-    refresh::{refresh_monitor_after_authorization, refresh_monitor_inner},
+    refresh::{refresh_monitor_after_authorization, refresh_monitor_inner, refresh_monitor_manual},
     state::AppState,
 };
 
@@ -270,7 +270,7 @@ pub fn clear_history(
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn refresh_monitor(state: State<'_, AppState>, id: String) -> Result<Monitor, String> {
-    refresh_monitor_inner(state.inner().clone(), id).await
+    refresh_monitor_manual(state.inner().clone(), id).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -281,7 +281,7 @@ pub async fn refresh_all(
     let ids = state.db.list_ids_by_type(monitor_type)?;
     let results = join_all(
         ids.into_iter()
-            .map(|id| refresh_monitor_inner(state.inner().clone(), id)),
+            .map(|id| refresh_monitor_manual(state.inner().clone(), id)),
     )
     .await;
     let mut monitors = Vec::with_capacity(results.len());
@@ -369,6 +369,15 @@ pub async fn create_monitor(
                         .credential_value
                         .take()
                         .ok_or_else(|| "Credential value is required".to_string())?;
+                    if let Err(error) = validate_manual_credential_for_monitor(
+                        input.provider,
+                        input.monitor_type,
+                        &input.credential_kind,
+                        &secret,
+                    ) {
+                        secret.zeroize();
+                        return Err(error);
+                    }
                     let key = format!("connection-{connection_id}");
                     let saved = state.credentials.save_manual(&key, &secret);
                     secret.zeroize();
@@ -400,7 +409,7 @@ pub async fn create_monitor(
                             "The selected credential is no longer available".to_string()
                         })?;
                     if input.credential_mode == "oauth_cli"
-                        && (reference.starts_with("env://")
+                        && (!candidate.oauth_eligible
                             || crate::oauth::capabilities(input.provider, input.monitor_type)
                                 .is_empty())
                     {
@@ -452,6 +461,8 @@ pub async fn create_monitor(
         archived: false,
         connection_id: Some(connection_id.clone()),
         credential_source: None,
+        reset_credit_count: None,
+        reset_credit_expiries: None,
     };
     let record = crate::models::MonitorRecord {
         monitor,
@@ -491,13 +502,24 @@ pub async fn reauthorize_monitor(
 
     match input.credential_mode.as_str() {
         "manual" => {
-            if !["api_key", "access_token", "session"].contains(&input.credential_kind.as_str()) {
+            if !["api_key", "admin_api_key", "access_token", "session"]
+                .contains(&input.credential_kind.as_str())
+            {
                 return Err("Unsupported manual credential type".into());
             }
             let mut secret = input
                 .credential_value
                 .take()
                 .ok_or_else(|| "Credential value is required".to_string())?;
+            if let Err(error) = validate_manual_credential_for_monitor(
+                record.monitor.provider,
+                record.monitor.monitor_type,
+                &input.credential_kind,
+                &secret,
+            ) {
+                secret.zeroize();
+                return Err(error);
+            }
             let key = old_owned_key
                 .clone()
                 .unwrap_or_else(|| format!("connection-{}", record.connection_id));
@@ -541,7 +563,7 @@ pub async fn reauthorize_monitor(
                 .find(|candidate| candidate.path == reference)
                 .ok_or_else(|| "The selected credential is no longer available".to_string())?;
             let method = if input.credential_mode == "oauth_cli" {
-                if reference.starts_with("env://")
+                if !candidate.oauth_eligible
                     || crate::oauth::capabilities(
                         record.monitor.provider,
                         record.monitor.monitor_type,
@@ -812,6 +834,8 @@ fn build_import_records(
                     archived: monitor.archived,
                     connection_id: Some(imported_connection_id.clone()),
                     credential_source: None,
+                    reset_credit_count: None,
+                    reset_credit_expiries: None,
                 },
                 connection_id: imported_connection_id,
                 connection_status: crate::models::ConnectionStatus::AuthRequired,
@@ -1132,6 +1156,31 @@ fn verified_adapter_available(provider: ProviderId, monitor_type: MonitorType) -
     )
 }
 
+fn validate_manual_credential_for_monitor(
+    provider: ProviderId,
+    monitor_type: MonitorType,
+    _credential_kind: &str,
+    secret: &str,
+) -> Result<(), String> {
+    if provider != ProviderId::Openai || monitor_type != MonitorType::Api {
+        return Ok(());
+    }
+    let token = secret.trim();
+    if token.starts_with("sk-admin-") && token.len() > "sk-admin-".len() {
+        return Ok(());
+    }
+    if token.starts_with("sk-proj-") {
+        return Err(
+            "OpenAI project API keys (sk-proj-…) can call models but cannot read organization costs. Use an organization Admin API key (sk-admin-…) created by an organization owner."
+                .into(),
+        );
+    }
+    Err(
+        "OpenAI API cost monitoring requires an organization Admin API key (sk-admin-…) created by an organization owner."
+            .into(),
+    )
+}
+
 fn validate_create_input(input: &CreateMonitorInput) -> Result<(), String> {
     let account = input.account_name.trim();
     let product = input.product.trim();
@@ -1148,7 +1197,8 @@ fn validate_create_input(input: &CreateMonitorInput) -> Result<(), String> {
     }
     if input.connection_id.is_none()
         && input.credential_mode == "manual"
-        && !["api_key", "access_token", "session"].contains(&input.credential_kind.as_str())
+        && !["api_key", "admin_api_key", "access_token", "session"]
+            .contains(&input.credential_kind.as_str())
     {
         return Err("Unsupported manual credential type".into());
     }
@@ -1164,6 +1214,34 @@ fn validate_create_input(input: &CreateMonitorInput) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openai_cost_monitor_rejects_project_keys_before_secure_storage() {
+        let error = validate_manual_credential_for_monitor(
+            ProviderId::Openai,
+            MonitorType::Api,
+            "api_key",
+            "sk-proj-example",
+        )
+        .unwrap_err();
+        assert!(error.contains("cannot read organization costs"));
+        assert!(error.contains("sk-admin-"));
+
+        assert!(validate_manual_credential_for_monitor(
+            ProviderId::Openai,
+            MonitorType::Api,
+            "admin_api_key",
+            "sk-admin-example",
+        )
+        .is_ok());
+        assert!(validate_manual_credential_for_monitor(
+            ProviderId::Moonshot,
+            MonitorType::Api,
+            "api_key",
+            "sk-example",
+        )
+        .is_ok());
+    }
 
     #[test]
     fn backup_validation_accepts_versions_one_through_three() {
@@ -1314,6 +1392,8 @@ mod tests {
                 archived: false,
                 connection_id: Some("connection-secret".into()),
                 credential_source: Some("~/.codex/auth.json".into()),
+                reset_credit_count: None,
+                reset_credit_expiries: None,
             },
             connection_id: "connection-secret".into(),
             connection_status: crate::models::ConnectionStatus::Active,

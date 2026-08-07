@@ -165,6 +165,8 @@ impl ProviderAdapter for GeminiCodeAssistAdapter {
             usage_windows: windows,
             source_kind: SourceKind::Internal,
             source_label: "Gemini CLI · Code Assist internal quota".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         })
     }
 }

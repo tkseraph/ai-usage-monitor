@@ -58,7 +58,18 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
   const apiAvailable = !isTauriRuntime() || capabilities.api;
   const typeAvailable = monitorType === 'coding' ? codingAvailable : apiAvailable;
   const products = monitorType === 'coding' ? definition.codingProducts : definition.apiProducts;
+  const openAiAdminRequired = provider === 'openai' && monitorType === 'api';
   const adapterPendingLabel = locale === 'zh-CN' ? '本版本 Adapter 待验证' : 'Adapter pending verification in this build';
+  const codingUnavailableLabel = provider === 'alibaba'
+    ? locale === 'zh-CN'
+      ? 'Qwen Code OAuth、百炼工作空间 Key 与 Coding Plan 额度授权并不等同；只读额度接口待验证'
+      : 'Qwen Code OAuth, Bailian workspace keys, and Coding Plan quota authorization are not equivalent; read-only quota access is pending verification'
+    : adapterPendingLabel;
+  const apiUnavailableLabel = provider === 'alibaba'
+    ? locale === 'zh-CN'
+      ? 'DashScope API Key 只能调用模型，不能读取阿里云账户余额；账单 OpenAPI 待接入'
+      : 'A DashScope API key can call models but cannot read the Alibaba Cloud account balance; Billing OpenAPI support is pending'
+    : adapterPendingLabel;
   const stepLabels = [t('stepProvider'), t('stepType'), t('stepCredential'), t('stepDetails')];
 
   const compatibleConnections = useMemo(() => connections.filter((connection) => (
@@ -68,12 +79,18 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
   )), [connections, oauthCapabilities.length, provider]);
 
   const visibleCandidates = useMemo(() => credentialMode === 'oauth_cli'
-    ? candidates.filter((candidate) => !candidate.path.startsWith('env://'))
+    ? candidates.filter((candidate) => candidate.oauthEligible)
     : candidates, [candidates, credentialMode]);
+  const manualCredentialValid = manualValue.trim().length >= 6
+    && (!openAiAdminRequired || manualValue.trim().startsWith('sk-admin-'));
 
   useEffect(() => {
     setProduct(products[0] ?? '');
   }, [provider, monitorType]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setCredentialKind(openAiAdminRequired ? 'admin_api_key' : 'api_key');
+  }, [openAiAdminRequired]);
 
   useEffect(() => {
     let active = true;
@@ -100,7 +117,7 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
       const items = await backend.detectCredentials(provider);
       setCandidates(items);
       const eligible = credentialMode === 'oauth_cli'
-        ? items.filter((candidate) => !candidate.path.startsWith('env://'))
+        ? items.filter((candidate) => candidate.oauthEligible)
         : items;
       setSelectedCandidate((current) => (
         eligible.some((candidate) => candidate.id === current) ? current : ''
@@ -122,12 +139,12 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
     if (step === 1) return typeAvailable && products.length > 0;
     if (step === 2) {
       if (connectionId) return true;
-      if (credentialMode === 'manual') return manualValue.trim().length >= 6;
+      if (credentialMode === 'manual') return manualCredentialValid;
       if (credentialMode === 'oauth_cli' && oauthCapabilities.length === 0) return false;
       return Boolean(selectedCandidate);
     }
     return accountName.trim().length > 0 && product.length > 0;
-  }, [accountName, connectionId, credentialMode, manualValue, oauthCapabilities.length, product, products.length, selectedCandidate, step, typeAvailable]);
+  }, [accountName, connectionId, credentialMode, manualCredentialValid, oauthCapabilities.length, product, products.length, selectedCandidate, step, typeAvailable]);
 
   const create = async () => {
     if (!canContinue) return;
@@ -200,12 +217,12 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
             <div className="type-picker">
               <button className={monitorType === 'coding' ? 'is-selected' : ''} disabled={!definition.codingProducts.length || !codingAvailable} onClick={() => setMonitorType('coding')}>
                 <span className="type-picker__icon"><Code2 size={23} /></span>
-                <span><strong>{t('coding')}</strong><small>{definition.codingProducts.length ? `${definition.codingProducts.join(' · ')}${!codingAvailable ? ` · ${adapterPendingLabel}` : ''}` : locale === 'zh-CN' ? '当前没有可查询的编码订阅' : 'No queryable coding plan currently'}</small></span>
+                <span><strong>{t('coding')}</strong><small>{definition.codingProducts.length ? `${definition.codingProducts.join(' · ')}${!codingAvailable ? ` · ${codingUnavailableLabel}` : ''}` : locale === 'zh-CN' ? '当前没有可查询的编码订阅' : 'No queryable coding plan currently'}</small></span>
                 {monitorType === 'coding' && definition.codingProducts.length > 0 && codingAvailable && <Check size={17} />}
               </button>
               <button className={monitorType === 'api' ? 'is-selected' : ''} disabled={!definition.apiProducts.length || !apiAvailable} onClick={() => setMonitorType('api')}>
                 <span className="type-picker__icon"><WalletCards size={23} /></span>
-                <span><strong>{t('api')}</strong><small>{`${definition.apiProducts.join(' · ')}${!apiAvailable ? ` · ${adapterPendingLabel}` : ''}`}</small></span>
+                <span><strong>{t('api')}</strong><small>{`${definition.apiProducts.join(' · ')}${!apiAvailable ? ` · ${apiUnavailableLabel}` : ''}`}</small></span>
                 {monitorType === 'api' && definition.apiProducts.length > 0 && apiAvailable && <Check size={17} />}
               </button>
             </div>
@@ -238,7 +255,7 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
                       <div className="candidate-list">
                         {visibleCandidates.map((candidate) => (
                           <button key={candidate.id} className={selectedCandidate === candidate.id ? 'is-selected' : ''} onClick={() => setSelectedCandidate(candidate.id)}>
-                            <CloudCog size={19} /><span><strong>{candidate.label}</strong><small>{candidate.path}</small></span>{selectedCandidate === candidate.id && <Check size={16} />}
+                            <CloudCog size={19} /><span><strong>{candidate.label}</strong><small>{candidate.path}{candidate.kind === 'cliproxyapi_codex_oauth' ? ` · ${locale === 'zh-CN' ? '只读引用，由 CLIProxyAPI 负责更新' : 'Read-only; updated by CLIProxyAPI'}` : ''}</small></span>{selectedCandidate === candidate.id && <Check size={16} />}
                           </button>
                         ))}
                       </div>
@@ -248,9 +265,16 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
 
                 {credentialMode === 'manual' && (
                   <div className="manual-credential-form">
-                    <p className="wizard-hint">{t('manualHint')}</p>
-                    <label><span>{locale === 'zh-CN' ? '凭证类型' : 'Credential type'}</span><select value={credentialKind} onChange={(event) => setCredentialKind(event.target.value)}><option value="api_key">API Key</option><option value="access_token">Access Token</option><option value="session">Session Token</option></select></label>
-                    <label><span>{t('credentialValue')}</span><input type="password" autoComplete="off" value={manualValue} onChange={(event) => setManualValue(event.target.value)} placeholder="••••••••••••••••" /></label>
+                    <p className="wizard-hint">{openAiAdminRequired
+                      ? locale === 'zh-CN'
+                        ? 'OpenAI 组织成本接口只接受组织所有者创建的 Admin API Key（sk-admin-…）。普通项目 Key（sk-proj-…）只能调用模型，无法查询组织成本。'
+                        : 'The OpenAI organization costs API requires an Admin API key (sk-admin-…) created by an organization owner. Project keys (sk-proj-…) can call models but cannot read organization costs.'
+                      : t('manualHint')}</p>
+                    <label><span>{locale === 'zh-CN' ? '凭证类型' : 'Credential type'}</span><select value={credentialKind} onChange={(event) => setCredentialKind(event.target.value)}>{openAiAdminRequired
+                      ? <option value="admin_api_key">OpenAI Admin API Key (sk-admin-…)</option>
+                      : <><option value="api_key">API Key</option><option value="access_token">Access Token</option><option value="session">Session Token</option></>}</select></label>
+                    <label><span>{t('credentialValue')}</span><input type="password" autoComplete="off" value={manualValue} onChange={(event) => setManualValue(event.target.value)} placeholder={openAiAdminRequired ? 'sk-admin-…' : '••••••••••••••••'} /></label>
+                    {openAiAdminRequired && manualValue.trim().length > 0 && !manualCredentialValid && <div className="form-error">{locale === 'zh-CN' ? '这不是 OpenAI Admin API Key。组织成本监控不能使用 sk-proj-… 项目 Key。' : 'This is not an OpenAI Admin API key. Organization cost monitoring cannot use an sk-proj-… project key.'}</div>}
                   </div>
                 )}
 

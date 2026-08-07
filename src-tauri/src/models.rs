@@ -373,6 +373,10 @@ pub struct Monitor {
     pub connection_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_credit_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_credit_expiries: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -456,6 +460,7 @@ pub struct CredentialCandidate {
     pub path: String,
     pub kind: String,
     pub provider: ProviderId,
+    pub oauth_eligible: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -508,6 +513,8 @@ pub struct AdapterSnapshot {
     pub usage_windows: Vec<UsageWindow>,
     pub source_kind: SourceKind,
     pub source_label: String,
+    pub reset_credit_count: Option<u32>,
+    pub reset_credit_expiries: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -709,6 +716,8 @@ mod tests {
             archived: false,
             connection_id: Some("connection-1".into()),
             credential_source: Some("~/.codex/auth.json".into()),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         };
 
         let value = serde_json::to_value(BackupMonitor::from(&monitor)).unwrap();

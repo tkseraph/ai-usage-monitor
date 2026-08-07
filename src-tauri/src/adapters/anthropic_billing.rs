@@ -108,6 +108,8 @@ impl ProviderAdapter for AnthropicCostAdapter {
             usage_windows: Vec::new(),
             source_kind: SourceKind::Official,
             source_label: "Anthropic organization cost report API".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         })
     }
 }

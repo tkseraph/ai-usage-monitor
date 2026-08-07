@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import { BarChart3, Code2, KeyRound, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings as SettingsIcon, Sun, WalletCards } from 'lucide-react';
 import { AddMonitorModal } from './components/AddMonitorModal';
 import { AlertRuleModal } from './components/AlertRuleModal';
+import { ConfirmationModal } from './components/ConfirmationModal';
 import { ReauthorizeModal } from './components/ReauthorizeModal';
 import { Switch } from './components/Primitives';
 import { DEFAULT_SETTINGS } from './data/demo';
@@ -43,6 +44,8 @@ export default function App() {
   const [addOpen, setAddOpen] = useState(false);
   const [reauthorizingMonitor, setReauthorizingMonitor] = useState<Monitor | null>(null);
   const [alertRuleMonitor, setAlertRuleMonitor] = useState<Monitor | null>(null);
+  const [deleteMonitorTarget, setDeleteMonitorTarget] = useState<Monitor | null>(null);
+  const [deletingMonitor, setDeletingMonitor] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [toast, setToast] = useState('');
 
@@ -171,11 +174,32 @@ export default function App() {
     setToast(archived ? (locale === 'zh-CN' ? '监控项已归档' : 'Monitor archived') : (locale === 'zh-CN' ? '监控项已恢复' : 'Monitor restored'));
   };
 
-  const deleteMonitor = async (id: string) => {
-    const confirmed = window.confirm(locale === 'zh-CN' ? '永久删除此监控项及其本地历史？共享授权连接会保留，且 CLI 原始凭证绝不会被修改。此操作无法撤销。' : 'Permanently delete this monitor and its local history? Its shared authorization connection remains, and source CLI credentials are never modified. This cannot be undone.');
-    if (!confirmed) return;
-    await backend.deleteMonitor(id);
-    await reload();
+  const requestDeleteMonitor = (id: string) => {
+    const target = monitors.find((monitor) => monitor.id === id);
+    if (!target) {
+      setToast(locale === 'zh-CN' ? '找不到此监控项' : 'Monitor not found');
+      return;
+    }
+    if (!target.archived) {
+      setToast(locale === 'zh-CN' ? '请先归档监控项，再执行永久删除' : 'Archive the monitor before deleting it permanently');
+      return;
+    }
+    setDeleteMonitorTarget(target);
+  };
+
+  const deleteMonitor = async () => {
+    if (!deleteMonitorTarget || deletingMonitor) return;
+    setDeletingMonitor(true);
+    try {
+      await backend.deleteMonitor(deleteMonitorTarget.id);
+      setDeleteMonitorTarget(null);
+      await reload();
+      setToast(locale === 'zh-CN' ? '监控项及其本地历史已永久删除；授权连接已保留' : 'Monitor and local history deleted; authorization connection preserved');
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDeletingMonitor(false);
+    }
   };
 
   const deleteConnection = async (connection: AuthorizationConnection) => {
@@ -307,7 +331,7 @@ export default function App() {
           {page === 'coding' && <MonitorPage type="coding" monitors={monitors} refreshingIds={refreshingIds} refreshAllPending={refreshAllType === 'coding'} onRefresh={refreshOne} onRefreshAll={() => refreshAll('coding')} onToggleAutoRefresh={toggleAuto} onArchive={(id) => archive(id, true)} onAddAccount={() => openAdd('coding')} />}
           {page === 'api' && <MonitorPage type="api" monitors={monitors} refreshingIds={refreshingIds} refreshAllPending={refreshAllType === 'api'} onRefresh={refreshOne} onRefreshAll={() => refreshAll('api')} onToggleAutoRefresh={toggleAuto} onArchive={(id) => archive(id, true)} onAddAccount={() => openAdd('api')} />}
           {page === 'history' && <Suspense fallback={<div className="page-loading"><span className="spinner" /></div>}><HistoryPage monitors={monitors} history={history} onClearHistory={clearHistory} /></Suspense>}
-          {page === 'accounts' && <AccountsPage monitors={monitors} connections={connections} onAdd={() => openAdd()} onToggleAutoRefresh={toggleAuto} onArchive={archive} onDelete={deleteMonitor} onDeleteConnection={deleteConnection} onReauthorize={setReauthorizingMonitor} onConfigureAlerts={setAlertRuleMonitor} />}
+          {page === 'accounts' && <AccountsPage monitors={monitors} connections={connections} onAdd={() => openAdd()} onToggleAutoRefresh={toggleAuto} onArchive={archive} onDelete={requestDeleteMonitor} onDeleteConnection={deleteConnection} onReauthorize={setReauthorizingMonitor} onConfigureAlerts={setAlertRuleMonitor} />}
           {page === 'settings' && <SettingsPage settings={settings} onChange={saveSettings} onExportBackup={exportBackup} onImportBackup={importBackup} onExportDiagnostics={exportDiagnostics} />}
         </div>
       </main>
@@ -315,6 +339,19 @@ export default function App() {
       {addOpen && <AddMonitorModal initialType={addType} connections={connections} onClose={() => setAddOpen(false)} onCreated={async () => { setAddOpen(false); await reload(); setToast(locale === 'zh-CN' ? '监控项已创建' : 'Monitor created'); }} />}
       {reauthorizingMonitor && <ReauthorizeModal monitor={reauthorizingMonitor} connections={connections} onClose={() => setReauthorizingMonitor(null)} onReauthorized={async () => { setReauthorizingMonitor(null); await reload(); setToast(locale === 'zh-CN' ? '授权连接已更新并完成刷新' : 'Authorization connection updated and monitors refreshed'); }} />}
       {alertRuleMonitor && <AlertRuleModal monitor={alertRuleMonitor} globalNotificationsEnabled={settings.notificationsEnabled} onClose={() => setAlertRuleMonitor(null)} onSave={(rule) => saveAlertRule(alertRuleMonitor.id, rule)} />}
+      {deleteMonitorTarget && <ConfirmationModal
+        eyebrow={locale === 'zh-CN' ? '永久删除' : 'Permanent deletion'}
+        title={locale === 'zh-CN' ? '确定删除此监控项？' : 'Delete this monitor permanently?'}
+        description={locale === 'zh-CN'
+          ? '此操作会删除监控项及其全部本地历史，且无法撤销。共享授权连接会保留，CLI 原始凭证不会被修改。'
+          : 'This removes the monitor and all of its local history and cannot be undone. The shared authorization connection remains, and source CLI credentials are never modified.'}
+        subject={`${deleteMonitorTarget.accountName} · ${deleteMonitorTarget.product}`}
+        confirmLabel={locale === 'zh-CN' ? '永久删除' : 'Delete permanently'}
+        cancelLabel={t('cancel')}
+        pending={deletingMonitor}
+        onClose={() => { if (!deletingMonitor) setDeleteMonitorTarget(null); }}
+        onConfirm={() => void deleteMonitor()}
+      />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

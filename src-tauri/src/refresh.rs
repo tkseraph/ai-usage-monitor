@@ -11,6 +11,10 @@ pub async fn refresh_monitor_inner(state: AppState, id: String) -> Result<Monito
     refresh_monitor_with_policy(state, id, false).await
 }
 
+pub async fn refresh_monitor_manual(state: AppState, id: String) -> Result<Monitor, String> {
+    refresh_monitor_with_policy(state, id, true).await
+}
+
 pub async fn refresh_monitor_after_authorization(
     state: AppState,
     id: String,
@@ -21,13 +25,13 @@ pub async fn refresh_monitor_after_authorization(
 async fn refresh_monitor_with_policy(
     state: AppState,
     id: String,
-    authorization_just_changed: bool,
+    bypass_retry_delay: bool,
 ) -> Result<Monitor, String> {
     let record = state.db.get_record(&id)?;
     if record.monitor.archived {
         return Err("Archived monitors cannot be refreshed".into());
     }
-    if !authorization_just_changed {
+    if !bypass_retry_delay {
         if let Some(until) = retry_blocked_until(&record.monitor, Utc::now()) {
             return Err(format!(
                 "Refresh is paused until {} because a retry delay is active",
@@ -226,6 +230,8 @@ mod tests {
                 archived,
                 connection_id: Some("shared-connection".into()),
                 credential_source: None,
+                reset_credit_count: None,
+                reset_credit_expiries: None,
             },
             connection_id: "shared-connection".into(),
             connection_status: ConnectionStatus::Active,

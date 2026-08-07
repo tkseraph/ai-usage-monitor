@@ -26,6 +26,7 @@ const messages: Record<Locale, Record<string, string>> = {
     back: '上一步', continue: '继续', create: '创建并验证', cancel: '取消', detectedCredentials: '检测到的凭证', noCredentials: '未检测到可用凭证',
     webDemoCredential: '浏览器演示凭证', liveSource: '实时', nonPublic: '非公开', official: '官方', local: '本地会话', demo: '演示',
     dataStale: '正在显示最后一次成功数据', settingsSaved: '设置已保存', compactCards: '紧凑卡片',
+    resetCreditsAvailable: '主动重置次数', resetCreditNth: '第 {n} 次',
   },
   en: {
     appName: 'AI Usage Monitor', coding: 'Coding Plans', api: 'API Balance', history: 'History', accounts: 'Accounts & Credentials', accountsShort: 'Accounts', settings: 'Settings',
@@ -50,6 +51,7 @@ const messages: Record<Locale, Record<string, string>> = {
     back: 'Back', continue: 'Continue', create: 'Create & validate', cancel: 'Cancel', detectedCredentials: 'Detected credentials', noCredentials: 'No credentials detected',
     webDemoCredential: 'Browser demo credential', liveSource: 'Live', nonPublic: 'Non-public', official: 'Official', local: 'Local session', demo: 'Demo',
     dataStale: 'Showing the last successful snapshot', settingsSaved: 'Settings saved', compactCards: 'Compact cards',
+    resetCreditsAvailable: 'Active resets', resetCreditNth: 'Reset #{n}',
   },
 };
 

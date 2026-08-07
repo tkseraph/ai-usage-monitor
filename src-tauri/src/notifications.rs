@@ -292,6 +292,8 @@ mod tests {
             archived: false,
             connection_id: Some("connection-1".into()),
             credential_source: None,
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         }
     }
 

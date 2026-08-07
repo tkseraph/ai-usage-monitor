@@ -26,13 +26,16 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
   const [candidates, setCandidates] = useState<CredentialCandidate[]>([]);
   const [selectedCandidate, setSelectedCandidate] = useState('');
   const [detecting, setDetecting] = useState(true);
-  const [credentialKind, setCredentialKind] = useState('api_key');
+  const [credentialKind, setCredentialKind] = useState(
+    monitor.provider === 'openai' && monitor.monitorType === 'api' ? 'admin_api_key' : 'api_key',
+  );
   const [manualValue, setManualValue] = useState('');
   const [oauthCapabilities, setOauthCapabilities] = useState<OAuthCapability[]>([]);
   const [switchConnectionId, setSwitchConnectionId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const definition = PROVIDER_MAP[monitor.provider];
+  const openAiAdminRequired = monitor.provider === 'openai' && monitor.monitorType === 'api';
   const currentConnection = connections.find((connection) => connection.id === monitor.connectionId);
   const alternativeConnections = connections.filter((connection) => (
     connection.provider === monitor.provider
@@ -42,8 +45,10 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
   ));
 
   const visibleCandidates = useMemo(() => credentialMode === 'oauth_cli'
-    ? candidates.filter((candidate) => !candidate.path.startsWith('env://'))
+    ? candidates.filter((candidate) => candidate.oauthEligible)
     : candidates, [candidates, credentialMode]);
+  const manualCredentialValid = manualValue.trim().length >= 6
+    && (!openAiAdminRequired || manualValue.trim().startsWith('sk-admin-'));
 
   useEffect(() => {
     void backend.oauthCapabilities(monitor.provider, monitor.monitorType)
@@ -58,7 +63,7 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
       const items = await backend.detectCredentials(monitor.provider);
       setCandidates(items);
       const eligible = credentialMode === 'oauth_cli'
-        ? items.filter((candidate) => !candidate.path.startsWith('env://'))
+        ? items.filter((candidate) => candidate.oauthEligible)
         : items;
       setSelectedCandidate((current) => (
         eligible.some((candidate) => candidate.id === current) ? current : ''
@@ -79,10 +84,10 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
   }, [credentialMode, monitor.provider]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const canSubmit = useMemo(() => credentialMode === 'manual'
-    ? manualValue.trim().length >= 6
+    ? manualCredentialValid
     : credentialMode === 'oauth_cli'
       ? oauthCapabilities.length > 0 && Boolean(selectedCandidate)
-      : Boolean(selectedCandidate), [credentialMode, manualValue, oauthCapabilities.length, selectedCandidate]);
+      : Boolean(selectedCandidate), [credentialMode, manualCredentialValid, oauthCapabilities.length, selectedCandidate]);
 
   const chooseMode = (mode: CredentialMode) => {
     setCredentialMode(mode);
@@ -166,7 +171,7 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
                 <div className="candidate-list">
                   {visibleCandidates.map((candidate) => (
                     <button key={candidate.id} className={selectedCandidate === candidate.id ? 'is-selected' : ''} onClick={() => setSelectedCandidate(candidate.id)}>
-                      <CloudCog size={19} /><span><strong>{candidate.label}</strong><small>{candidate.path}</small></span>{selectedCandidate === candidate.id && <Check size={16} />}
+                      <CloudCog size={19} /><span><strong>{candidate.label}</strong><small>{candidate.path}{candidate.kind === 'cliproxyapi_codex_oauth' ? ` · ${locale === 'zh-CN' ? '只读引用，由 CLIProxyAPI 负责更新' : 'Read-only; updated by CLIProxyAPI'}` : ''}</small></span>{selectedCandidate === candidate.id && <Check size={16} />}
                     </button>
                   ))}
                 </div>
@@ -176,9 +181,16 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
 
           {credentialMode === 'manual' && (
             <div className="manual-credential-form">
-              <p className="wizard-hint">{t('manualHint')}</p>
-              <label><span>{locale === 'zh-CN' ? '凭证类型' : 'Credential type'}</span><select value={credentialKind} onChange={(event) => setCredentialKind(event.target.value)}><option value="api_key">API Key</option><option value="access_token">Access Token</option><option value="session">Session Token</option></select></label>
-              <label><span>{t('credentialValue')}</span><input type="password" autoComplete="off" value={manualValue} onChange={(event) => setManualValue(event.target.value)} placeholder="••••••••••••••••" /></label>
+              <p className="wizard-hint">{openAiAdminRequired
+                ? locale === 'zh-CN'
+                  ? 'OpenAI 组织成本接口只接受组织所有者创建的 Admin API Key（sk-admin-…）。普通项目 Key（sk-proj-…）无法查询组织成本。'
+                  : 'The OpenAI organization costs API requires an Admin API key (sk-admin-…) created by an organization owner. Project keys (sk-proj-…) cannot read organization costs.'
+                : t('manualHint')}</p>
+              <label><span>{locale === 'zh-CN' ? '凭证类型' : 'Credential type'}</span><select value={credentialKind} onChange={(event) => setCredentialKind(event.target.value)}>{openAiAdminRequired
+                ? <option value="admin_api_key">OpenAI Admin API Key (sk-admin-…)</option>
+                : <><option value="api_key">API Key</option><option value="access_token">Access Token</option><option value="session">Session Token</option></>}</select></label>
+              <label><span>{t('credentialValue')}</span><input type="password" autoComplete="off" value={manualValue} onChange={(event) => setManualValue(event.target.value)} placeholder={openAiAdminRequired ? 'sk-admin-…' : '••••••••••••••••'} /></label>
+              {openAiAdminRequired && manualValue.trim().length > 0 && !manualCredentialValid && <div className="form-error">{locale === 'zh-CN' ? '这不是 OpenAI Admin API Key。组织成本监控不能使用 sk-proj-… 项目 Key。' : 'This is not an OpenAI Admin API key. Organization cost monitoring cannot use an sk-proj-… project key.'}</div>}
             </div>
           )}
 

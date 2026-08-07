@@ -6,6 +6,17 @@ export function formatDateTime(value: string | undefined, locale: string) {
   }).format(date);
 }
 
+export function formatDateTimeWithZone(value: string | undefined, locale: string) {
+  if (!value) return '—';
+  const date = new Date(value);
+  const parts = new Intl.DateTimeFormat(locale, {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset',
+  }).formatToParts(date);
+  const zone = parts.find((part) => part.type === 'timeZoneName')?.value ?? '';
+  const dateTime = parts.filter((part) => part.type !== 'timeZoneName').map((part) => part.value).join('');
+  return zone ? `${dateTime} ${zone}` : dateTime;
+}
+
 export function formatRelative(value: string | undefined, locale: string) {
   if (!value) return '—';
   const diff = new Date(value).getTime() - Date.now();

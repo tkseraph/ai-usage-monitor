@@ -542,7 +542,11 @@ export const backend = {
 
   async deleteMonitor(id: string): Promise<void> {
     if (isTauriRuntime()) return invoke<void>('delete_monitor', { id });
-    writeDemoMonitors(readDemoMonitors().filter((monitor) => monitor.id !== id));
+    const monitors = readDemoMonitors();
+    const monitor = monitors.find((item) => item.id === id);
+    if (!monitor) throw new Error('Monitor not found');
+    if (!monitor.archived) throw new Error('Archive the monitor before deleting it permanently');
+    writeDemoMonitors(monitors.filter((item) => item.id !== id));
     localStorage.setItem(HISTORY_KEY, JSON.stringify(readDemoHistory().filter((point) => point.monitorId !== id)));
   },
 
@@ -668,7 +672,7 @@ export const backend = {
       moonshot: ['Kimi CLI', '~/.kimi/credentials/kimi-code.json'],
     };
     const candidate = labels[provider];
-    return candidate ? [{ id: `${provider}-demo`, provider, label: candidate[0], path: candidate[1], kind: 'cli' }] : [];
+    return candidate ? [{ id: `${provider}-demo`, provider, label: candidate[0], path: candidate[1], kind: 'cli', oauthEligible: true }] : [];
   },
 
   async exportBackup(): Promise<BackupExportResult> {

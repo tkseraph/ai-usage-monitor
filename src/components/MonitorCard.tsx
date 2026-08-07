@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { Archive, CalendarClock, RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react';
 import { PROVIDER_MAP } from '../data/providers';
-import { compactNumber, formatDateTime, formatMoney, formatNumber, formatRelative } from '../lib/format';
+import { compactNumber, formatDateTime, formatDateTimeWithZone, formatMoney, formatNumber, formatRelative } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import type { Monitor, UsageWindow } from '../types';
 import { ProgressBar, ProviderMark, SourceBadge, StatusBadge, Switch } from './Primitives';
@@ -130,6 +130,26 @@ export function MonitorCard({ monitor, refreshing, onRefresh, onToggleAutoRefres
       )}
 
       <div className="monitor-card__body">
+        {monitor.monitorType === 'coding' && monitor.resetCreditCount !== undefined && (
+          <div className="reset-credits">
+            <div className="reset-credits__summary">
+              <RotateCcw size={14} />
+              <span className="reset-credits__title">{t('resetCreditsAvailable')}</span>
+              <strong className="reset-credits__count">{monitor.resetCreditCount}</strong>
+            </div>
+            {monitor.resetCreditExpiries && monitor.resetCreditExpiries.length > 0 && (
+              <div className="reset-credits__list">
+                {monitor.resetCreditExpiries.map((expiresAt, index) => (
+                  <div className="reset-credits__row" key={`${expiresAt}-${index}`} title={new Date(expiresAt).toISOString()}>
+                    <span className="reset-credits__nth">{t('resetCreditNth').replace('{n}', String(index + 1))}</span>
+                    <strong className="reset-credits__date">{formatDateTimeWithZone(expiresAt, locale)}</strong>
+                    <span className="reset-credits__relative">{formatRelative(expiresAt, locale)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {monitor.monitorType === 'coding'
           ? monitor.usageWindows.length
             ? <div className="usage-stack">{monitor.usageWindows.map((window) => <UsageWindowRow key={window.id} window={window} />)}</div>

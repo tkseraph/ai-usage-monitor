@@ -10,12 +10,12 @@ export const PROVIDERS: ProviderDefinition[] = [
     codingProducts: ['Qwen Code'], apiProducts: ['Model Studio / DashScope'],
   },
   {
-    id: 'zhipu', name: 'Zhipu AI', nameZh: '智谱 AI', short: 'GL', accent: '#818cf8', tint: '#2d315e',
-    codingProducts: ['GLM Coding Plan'], apiProducts: ['BigModel API'],
-  },
-  {
     id: 'moonshot', name: 'Moonshot AI', nameZh: 'Moonshot AI', short: 'KM', accent: '#8b5cf6', tint: '#332558',
     codingProducts: ['Kimi Coding'], apiProducts: ['Moonshot API'],
+  },
+  {
+    id: 'zhipu', name: 'Zhipu AI', nameZh: '智谱 AI', short: 'GL', accent: '#818cf8', tint: '#2d315e',
+    codingProducts: ['GLM Coding Plan'], apiProducts: ['BigModel API'],
   },
   {
     id: 'deepseek', name: 'DeepSeek', nameZh: 'DeepSeek', short: 'DS', accent: '#7c83e6', tint: '#2b3056',

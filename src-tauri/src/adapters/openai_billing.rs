@@ -33,7 +33,7 @@ impl ProviderAdapter for OpenAICostAdapter {
         _monitor: &Monitor,
         credential: &ResolvedCredential,
     ) -> Result<AdapterSnapshot, AdapterError> {
-        let token = raw_or_access_token(&credential.secret)?;
+        let token = require_admin_api_key(&credential.secret)?;
         let now = Utc::now();
         let start = Utc
             .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
@@ -105,8 +105,28 @@ impl ProviderAdapter for OpenAICostAdapter {
             usage_windows: Vec::new(),
             source_kind: SourceKind::Official,
             source_label: "OpenAI organization costs API".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         })
     }
+}
+
+fn require_admin_api_key(secret: &str) -> Result<String, AdapterError> {
+    let token = raw_or_access_token(secret)?;
+    if token.starts_with("sk-admin-") {
+        return Ok(token);
+    }
+    Err(AdapterError {
+        kind: AdapterErrorKind::PermissionDenied,
+        message: if token.starts_with("sk-proj-") {
+            "OpenAI project API keys (sk-proj-…) can call models but cannot read organization costs. Reconnect with an organization Admin API key (sk-admin-…) created by an organization owner."
+                .into()
+        } else {
+            "OpenAI organization cost monitoring requires an Admin API key (sk-admin-…) created by an organization owner."
+                .into()
+        },
+        retry_after_seconds: None,
+    })
 }
 
 fn invalid(message: &str) -> AdapterError {
@@ -114,5 +134,27 @@ fn invalid(message: &str) -> AdapterError {
         kind: AdapterErrorKind::InvalidData,
         message: message.into(),
         retry_after_seconds: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requires_an_organization_admin_key_before_requesting_costs() {
+        let project = require_admin_api_key("sk-proj-example").unwrap_err();
+        assert_eq!(project.kind, AdapterErrorKind::PermissionDenied);
+        assert!(project.message.contains("project API keys"));
+        assert!(project.message.contains("sk-admin-"));
+
+        let generic = require_admin_api_key("sk-example").unwrap_err();
+        assert_eq!(generic.kind, AdapterErrorKind::PermissionDenied);
+        assert!(generic.message.contains("Admin API key"));
+
+        assert_eq!(
+            require_admin_api_key("  sk-admin-example  ").unwrap(),
+            "sk-admin-example"
+        );
     }
 }

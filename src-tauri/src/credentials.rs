@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
@@ -15,12 +16,20 @@ use crate::{
 
 const KEYRING_SERVICE: &str = "com.ai-usage-monitor.credentials";
 const MAX_CREDENTIAL_FILE_BYTES: u64 = 1_048_576;
+const CLIPROXYAPI_AUTH_DIR: &str = "~/.cli-proxy-api";
 
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct ResolvedCredential {
     #[zeroize(skip)]
     pub kind: String,
     pub secret: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Zeroize, ZeroizeOnDrop)]
+struct CliProxyApiCodexFields {
+    access_token: String,
+    account_id: Option<String>,
+    email: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -115,7 +124,15 @@ impl CredentialStore {
                 }
                 let path = expand_home(reference)?;
                 ensure_reference_stays_in_home(&path)?;
-                let secret = read_cli_credential_file(&path)?;
+                let mut secret = read_cli_credential_file(&path)?;
+                if record.connection.credential_kind == "cliproxyapi_codex_oauth" {
+                    let selected = select_cliproxyapi_codex_fields(&secret);
+                    secret.zeroize();
+                    return Ok(ResolvedCredential {
+                        kind: record.connection.credential_kind.clone(),
+                        secret: selected?,
+                    });
+                }
                 Ok(ResolvedCredential {
                     kind: record.connection.credential_kind.clone(),
                     secret,
@@ -139,9 +156,11 @@ pub fn detect_credentials(provider: ProviderId) -> Vec<CredentialCandidate> {
                 path: path.into(),
                 kind: kind.into(),
                 provider,
+                oauth_eligible: true,
             });
         }
     }
+    candidates.extend(detect_cliproxyapi_codex_credentials(provider));
     for variable in environment_candidates(provider) {
         if std::env::var(variable)
             .map(|value| !value.trim().is_empty())
@@ -157,6 +176,7 @@ pub fn detect_credentials(provider: ProviderId) -> Vec<CredentialCandidate> {
                 path: format!("env://{variable}"),
                 kind: "env_api_key".into(),
                 provider,
+                oauth_eligible: false,
             });
         }
     }
@@ -167,10 +187,96 @@ pub fn is_allowed_reference(provider: ProviderId, reference: &str) -> bool {
     file_candidates(provider)
         .iter()
         .any(|(_, _, path, _)| *path == reference)
+        || is_allowed_cliproxyapi_codex_reference(provider, reference)
         || reference
             .strip_prefix("env://")
             .map(|variable| environment_candidates(provider).contains(&variable))
             .unwrap_or(false)
+}
+
+fn detect_cliproxyapi_codex_credentials(provider: ProviderId) -> Vec<CredentialCandidate> {
+    let Ok(directory) = expand_home(CLIPROXYAPI_AUTH_DIR) else {
+        return Vec::new();
+    };
+    detect_cliproxyapi_codex_credentials_in(provider, &directory, CLIPROXYAPI_AUTH_DIR)
+}
+
+fn detect_cliproxyapi_codex_credentials_in(
+    provider: ProviderId,
+    directory: &Path,
+    reference_root: &str,
+) -> Vec<CredentialCandidate> {
+    if provider != ProviderId::Openai {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+
+    let mut candidates = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let file_name = entry.file_name().into_string().ok()?;
+            if !is_cliproxyapi_codex_filename(&file_name)
+                || !supported_credential_file(&entry.path())
+            {
+                return None;
+            }
+            let account_label = file_name
+                .strip_prefix("codex-")
+                .and_then(|name| name.strip_suffix(".json"))
+                .unwrap_or(&file_name);
+            Some(CredentialCandidate {
+                id: format!("openai-cliproxyapi-{file_name}"),
+                label: format!("CLIProxyAPI · {account_label}"),
+                path: format!("{reference_root}/{file_name}"),
+                kind: "cliproxyapi_codex_oauth".into(),
+                provider,
+                // This is a read-only credential source created by a separate local tool. It is
+                // intentionally not eligible for the "OAuth through official CLI" workflow.
+                oauth_eligible: false,
+            })
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by(|left, right| left.label.cmp(&right.label));
+    candidates
+}
+
+fn select_cliproxyapi_codex_fields(secret: &str) -> Result<String, String> {
+    let mut selected = serde_json::from_str::<CliProxyApiCodexFields>(secret)
+        .map_err(|_| "The selected CLIProxyAPI Codex file is unreadable".to_string())?;
+    if selected.access_token.trim().is_empty() {
+        return Err("The selected CLIProxyAPI Codex file has no access token".into());
+    }
+    selected.account_id = selected
+        .account_id
+        .take()
+        .filter(|value| !value.trim().is_empty());
+    selected.email = selected
+        .email
+        .take()
+        .filter(|value| !value.trim().is_empty());
+    serde_json::to_string(&selected)
+        .map_err(|_| "Could not prepare the selected CLIProxyAPI Codex credential".to_string())
+}
+
+fn is_allowed_cliproxyapi_codex_reference(provider: ProviderId, reference: &str) -> bool {
+    if provider != ProviderId::Openai {
+        return false;
+    }
+    let Some(file_name) = reference.strip_prefix("~/.cli-proxy-api/") else {
+        return false;
+    };
+    !file_name.contains('/')
+        && !file_name.contains('\\')
+        && is_cliproxyapi_codex_filename(file_name)
+}
+
+fn is_cliproxyapi_codex_filename(file_name: &str) -> bool {
+    let normalized = file_name.to_ascii_lowercase();
+    normalized.starts_with("codex-")
+        && normalized.ends_with(".json")
+        && normalized.len() > "codex-.json".len()
 }
 
 fn file_candidates(
@@ -412,6 +518,106 @@ mod tests {
 
         let error = read_cli_credential_file(&path).unwrap_err();
         assert!(error.contains("1 MiB"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detects_cliproxyapi_codex_files_as_read_only_local_candidates() {
+        let root = credential_test_root();
+        std::fs::write(
+            root.join("codex-a1b2c3d4-user@example.com-plus.json"),
+            r#"{"type":"codex","access_token":"must-not-be-read-during-detection"}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("claude-user@example.com.json"), "{}").unwrap();
+        std::fs::create_dir(root.join("codex-not-a-file.json")).unwrap();
+
+        let candidates =
+            detect_cliproxyapi_codex_credentials_in(ProviderId::Openai, &root, "~/.cli-proxy-api");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates[0].path,
+            "~/.cli-proxy-api/codex-a1b2c3d4-user@example.com-plus.json"
+        );
+        assert_eq!(candidates[0].kind, "cliproxyapi_codex_oauth");
+        assert!(!candidates[0].oauth_eligible);
+        assert!(candidates[0].label.starts_with("CLIProxyAPI · "));
+        assert!(detect_cliproxyapi_codex_credentials_in(
+            ProviderId::Anthropic,
+            &root,
+            "~/.cli-proxy-api"
+        )
+        .is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn keeps_only_codex_request_fields_from_a_selected_cliproxyapi_file() {
+        let mut selected = select_cliproxyapi_codex_fields(
+            r#"{
+                "type":"codex",
+                "access_token":"access-secret",
+                "refresh_token":"refresh-must-not-reach-adapter",
+                "id_token":"identity-must-not-reach-adapter",
+                "account_id":"account-123",
+                "email":"user@example.com",
+                "expired":"2099-01-01T00:00:00Z"
+            }"#,
+        )
+        .unwrap();
+        assert!(selected.contains("access-secret"));
+        assert!(selected.contains("account-123"));
+        assert!(selected.contains("user@example.com"));
+        assert!(!selected.contains("refresh"));
+        assert!(!selected.contains("identity-must"));
+        assert!(!selected.contains("expired"));
+        selected.zeroize();
+    }
+
+    #[test]
+    fn rejects_selected_cliproxyapi_files_without_an_access_token() {
+        assert!(select_cliproxyapi_codex_fields(
+            r#"{"type":"codex","refresh_token":"refresh-only"}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn allows_only_single_file_cliproxyapi_codex_references() {
+        assert!(is_allowed_reference(
+            ProviderId::Openai,
+            "~/.cli-proxy-api/codex-a1b2c3d4-user@example.com-plus.json"
+        ));
+        assert!(!is_allowed_reference(
+            ProviderId::Openai,
+            "~/.cli-proxy-api/../.codex/auth.json"
+        ));
+        assert!(!is_allowed_reference(
+            ProviderId::Openai,
+            "~/.cli-proxy-api/claude-user@example.com.json"
+        ));
+        assert!(!is_allowed_reference(
+            ProviderId::Anthropic,
+            "~/.cli-proxy-api/codex-a1b2c3d4-user@example.com-plus.json"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_cliproxyapi_candidates() {
+        use std::os::unix::fs::symlink;
+
+        let root = credential_test_root();
+        let target = root.join("target.json");
+        let link = root.join("codex-linked-account.json");
+        std::fs::write(&target, r#"{"type":"codex"}"#).unwrap();
+        symlink(&target, &link).unwrap();
+        assert!(detect_cliproxyapi_codex_credentials_in(
+            ProviderId::Openai,
+            &root,
+            "~/.cli-proxy-api"
+        )
+        .is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 

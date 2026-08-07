@@ -44,11 +44,6 @@ impl ProviderAdapter for KimiCodingAdapter {
         .await?;
         let payload = json(response, "Kimi Coding").await?;
         let mut windows = Vec::new();
-        if let Some(usage) = payload.get("usage").filter(|value| value.is_object()) {
-            if let Some(window) = parse_window(usage, usage, None, "Weekly limit", windows.len()) {
-                windows.push(window);
-            }
-        }
         if let Some(limits) = payload.get("limits").and_then(Value::as_array) {
             for item in limits {
                 if !item.is_object() {
@@ -66,6 +61,11 @@ impl ProviderAdapter for KimiCodingAdapter {
                 }
             }
         }
+        if let Some(usage) = payload.get("usage").filter(|value| value.is_object()) {
+            if let Some(window) = parse_window(usage, usage, None, "Weekly limit", windows.len()) {
+                windows.push(window);
+            }
+        }
         if windows.is_empty() {
             return Err(AdapterError {
                 kind: AdapterErrorKind::InvalidData,
@@ -76,10 +76,7 @@ impl ProviderAdapter for KimiCodingAdapter {
 
         Ok(AdapterSnapshot {
             provider_identity: string_at(&payload, &["/email", "/user/email", "/account/email"]),
-            plan_tier: string_at(
-                &payload,
-                &["/plan_name", "/planName", "/plan/name", "/tier"],
-            ),
+            plan_tier: kimi_plan_tier(&payload),
             billing_mode: None,
             currency: None,
             balance: None,
@@ -88,8 +85,51 @@ impl ProviderAdapter for KimiCodingAdapter {
             usage_windows: windows,
             source_kind: SourceKind::Official,
             source_label: "Kimi Coding usage API".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         })
     }
+}
+
+fn kimi_plan_tier(payload: &Value) -> Option<String> {
+    if let Some(name) = string_at(
+        payload,
+        &[
+            "/plan_name",
+            "/planName",
+            "/plan/name",
+            "/tier",
+            "/user/membership/name",
+            "/user/membership/title",
+        ],
+    )
+    .filter(|value| !value.trim().is_empty())
+    {
+        return Some(name.trim().to_string());
+    }
+
+    let level = payload
+        .pointer("/user/membership/level")
+        .and_then(Value::as_str)?
+        .trim();
+    if level.is_empty() || level.eq_ignore_ascii_case("LEVEL_UNSPECIFIED") {
+        return None;
+    }
+
+    // Kimi's public GoodsService plan catalog pairs these internal levels with
+    // the customer-facing tempo names. Unknown future levels remain verbatim
+    // rather than being guessed as an existing subscription tier.
+    Some(
+        match level.to_ascii_uppercase().as_str() {
+            "LEVEL_FREE" => "Adagio",
+            "LEVEL_BASIC" => "Moderato",
+            "LEVEL_INTERMEDIATE" => "Allegretto",
+            "LEVEL_ADVANCED" => "Allegro",
+            "LEVEL_STANDARD" => "Vivace",
+            _ => level,
+        }
+        .to_string(),
+    )
 }
 
 fn parse_window(
@@ -172,16 +212,16 @@ fn limit_label(item: &Value, detail: &Value, window: Option<&Value>, index: usiz
     if let Some(duration) = duration {
         let duration = duration as u64;
         if unit.contains("MINUTE") && duration >= 60 && duration % 60 == 0 {
-            return format!("{}h limit", duration / 60);
+            return format!("{}-hour limit", duration / 60);
         }
         if unit.contains("MINUTE") {
-            return format!("{duration}m limit");
+            return format!("{duration}-minute limit");
         }
         if unit.contains("HOUR") {
-            return format!("{duration}h limit");
+            return format!("{duration}-hour limit");
         }
         if unit.contains("DAY") {
-            return format!("{duration}d limit");
+            return format!("{duration}-day limit");
         }
     }
     format!("Limit #{}", index + 1)
@@ -191,6 +231,39 @@ fn limit_label(item: &Value, detail: &Value, window: Option<&Value>, index: usiz
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn maps_kimi_membership_levels_to_customer_facing_plan_names() {
+        let tiers = [
+            ("LEVEL_FREE", "Adagio"),
+            ("LEVEL_BASIC", "Moderato"),
+            ("LEVEL_INTERMEDIATE", "Allegretto"),
+            ("LEVEL_ADVANCED", "Allegro"),
+            ("LEVEL_STANDARD", "Vivace"),
+        ];
+        for (level, expected) in tiers {
+            let payload = json!({"user": {"membership": {"level": level}}});
+            assert_eq!(kimi_plan_tier(&payload).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn keeps_unknown_kimi_levels_truthful_and_ignores_unspecified_levels() {
+        let future = json!({"user": {"membership": {"level": "LEVEL_FUTURE"}}});
+        assert_eq!(kimi_plan_tier(&future).as_deref(), Some("LEVEL_FUTURE"));
+
+        let unspecified = json!({"user": {"membership": {"level": "LEVEL_UNSPECIFIED"}}});
+        assert_eq!(kimi_plan_tier(&unspecified), None);
+
+        let named = json!({
+            "plan_name": "  Custom Provider Plan  ",
+            "user": {"membership": {"level": "LEVEL_INTERMEDIATE"}}
+        });
+        assert_eq!(
+            kimi_plan_tier(&named).as_deref(),
+            Some("Custom Provider Plan")
+        );
+    }
 
     #[test]
     fn derives_used_values_without_fabricating_missing_totals() {
@@ -205,5 +278,37 @@ mod tests {
         assert_eq!(window.total, None);
         assert_eq!(window.remaining, None);
         assert_eq!(window.remaining_percent, None);
+    }
+
+    #[test]
+    fn labels_duration_windows_with_verbose_units() {
+        let hourly_minutes = json!({"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTES"}});
+        assert_eq!(
+            limit_label(
+                &hourly_minutes,
+                &hourly_minutes,
+                hourly_minutes.get("window"),
+                0
+            ),
+            "5-hour limit"
+        );
+
+        let sub_hour = json!({"window": {"duration": 30, "timeUnit": "TIME_UNIT_MINUTES"}});
+        assert_eq!(
+            limit_label(&sub_hour, &sub_hour, sub_hour.get("window"), 0),
+            "30-minute limit"
+        );
+
+        let hourly = json!({"window": {"duration": 5, "timeUnit": "TIME_UNIT_HOURS"}});
+        assert_eq!(
+            limit_label(&hourly, &hourly, hourly.get("window"), 0),
+            "5-hour limit"
+        );
+
+        let daily = json!({"window": {"duration": 7, "timeUnit": "TIME_UNIT_DAYS"}});
+        assert_eq!(
+            limit_label(&daily, &daily, daily.get("window"), 0),
+            "7-day limit"
+        );
     }
 }

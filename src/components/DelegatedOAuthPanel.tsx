@@ -16,6 +16,50 @@ const TERMINAL_PHASES = new Set<DelegatedCliOAuthSessionView['phase']>([
   'failed',
 ]);
 
+function delegatedFailureCopy(
+  session: DelegatedCliOAuthSessionView,
+  locale: 'zh-CN' | 'en',
+): { title: string; detail: string } {
+  if (session.phase === 'cancelled') {
+    return locale === 'zh-CN'
+      ? { title: '授权已取消', detail: '没有创建授权连接，也没有读取或修改 CLI 凭证。' }
+      : { title: 'Authorization cancelled', detail: 'No connection was created and no CLI credential was read or modified.' };
+  }
+  if (session.phase === 'expired' || session.errorCategory === 'timed_out') {
+    return locale === 'zh-CN'
+      ? { title: '授权链接已过期', detail: '官方 CLI 在时限内未完成授权。请重试并及时在厂商页面完成登录。' }
+      : { title: 'Authorization link expired', detail: 'The official CLI did not finish within the time limit. Retry and complete Provider sign-in promptly.' };
+  }
+
+  const fallback = locale === 'zh-CN'
+    ? { title: '官方 CLI 未完成授权', detail: '没有创建授权连接，也没有读取或修改 CLI 凭证。可以重新尝试。' }
+    : { title: 'Official CLI did not complete authorization', detail: 'No connection was created and no CLI credential was read or modified. You can retry.' };
+  const copies: Partial<Record<NonNullable<DelegatedCliOAuthSessionView['errorCategory']>, { title: string; detail: string }>> = locale === 'zh-CN'
+    ? {
+        launch_failed: { title: '无法启动官方 CLI', detail: '请确认 CLI 由厂商官方渠道完整安装，然后重新尝试。' },
+        runtime_unavailable: { title: '官方 CLI 运行环境不可用', detail: 'CLI 启动器缺少所需运行时。请通过厂商官方渠道升级或重新安装 CLI。' },
+        already_authenticated: { title: '官方 CLI 已处于登录状态', detail: '无需修改现有登录。可直接在下方选择已检测到的凭证；如需切换账号，请在官方 CLI 中管理后重新扫描。' },
+        interactive_terminal_required: { title: '官方 CLI 要求交互式终端', detail: '请在官方 CLI 的终端中完成登录，再回到此处点击“重新扫描”。' },
+        device_auth_unavailable: { title: '当前 CLI 配置未启用设备授权', detail: '请在官方 CLI 中使用其提供的登录方式，完成后回到此处重新扫描。' },
+        network_unavailable: { title: '官方 CLI 无法连接厂商服务', detail: '请检查网络或代理设置后重试；本应用不会读取 CLI 的原始网络响应。' },
+        browser_launch_failed: { title: '无法打开系统浏览器', detail: '授权会话已安全停止。请检查系统默认浏览器设置后重试。' },
+        security_rejected: { title: 'macOS 已阻止此官方 CLI', detail: '系统检测到该 CLI 安装的签名证书已被撤销或存在安全问题，本应用没有继续启动它。请勿绕过系统警告；请通过厂商官方渠道更新或重新安装 CLI 后重试。' },
+        authorization_failed: fallback,
+      }
+    : {
+        launch_failed: { title: 'Could not start the official CLI', detail: 'Confirm the CLI is fully installed from the Provider’s official channel, then retry.' },
+        runtime_unavailable: { title: 'Official CLI runtime unavailable', detail: 'The CLI launcher is missing a required runtime. Upgrade or reinstall it from the Provider’s official channel.' },
+        already_authenticated: { title: 'Official CLI is already signed in', detail: 'No existing sign-in needs to be changed. Select a detected credential below, or manage accounts in the official CLI and rescan.' },
+        interactive_terminal_required: { title: 'Official CLI requires an interactive terminal', detail: 'Complete sign-in in the official CLI terminal, then return and choose Rescan.' },
+        device_auth_unavailable: { title: 'Device authorization is unavailable in this CLI configuration', detail: 'Use the sign-in method offered by the official CLI, then return here and rescan.' },
+        network_unavailable: { title: 'Official CLI could not reach the Provider', detail: 'Check network or proxy settings and retry. This app does not read the CLI’s raw network response.' },
+        browser_launch_failed: { title: 'Could not open the system browser', detail: 'The authorization session stopped safely. Check your default-browser settings and retry.' },
+        security_rejected: { title: 'macOS blocked this official CLI', detail: 'The CLI installation has a revoked signing certificate or another security rejection, so this app did not launch it. Do not bypass the warning; update or reinstall the CLI from the Provider’s official channel.' },
+        authorization_failed: fallback,
+      };
+  return session.errorCategory ? copies[session.errorCategory] ?? fallback : fallback;
+}
+
 export function DelegatedOAuthPanel({
   provider,
   monitorType,
@@ -126,6 +170,9 @@ export function DelegatedOAuthPanel({
     : capability.launchSupported
       ? `The official ${cliName} generates the authorization link and owns the resulting credential file.`
       : `Complete the official interactive sign-in in ${cliName}, then return here and rescan credential metadata.`;
+  const failureCopy = session && (session.phase === 'cancelled' || session.phase === 'expired' || session.phase === 'failed')
+    ? delegatedFailureCopy(session, locale)
+    : undefined;
 
   return (
     <div className="oauth-delegated-flow">
@@ -216,14 +263,8 @@ export function DelegatedOAuthPanel({
                 <>
                   <KeyRound size={20} />
                   <div>
-                    <strong>{session.phase === 'cancelled'
-                      ? (locale === 'zh-CN' ? '授权已取消' : 'Authorization cancelled')
-                      : session.phase === 'expired'
-                        ? (locale === 'zh-CN' ? '授权链接已过期' : 'Authorization link expired')
-                        : (locale === 'zh-CN' ? '官方 CLI 未完成授权' : 'Official CLI did not complete authorization')}</strong>
-                    <span>{locale === 'zh-CN'
-                      ? '没有创建授权连接，也没有读取或修改 CLI 凭证。可以重新尝试。'
-                      : 'No connection was created and no CLI credential was read or modified. You can retry.'}</span>
+                    <strong>{failureCopy?.title}</strong>
+                    <span>{failureCopy?.detail}</span>
                   </div>
                   <button className="button button--secondary button--small" onClick={reset}>{locale === 'zh-CN' ? '重试' : 'Retry'}</button>
                 </>

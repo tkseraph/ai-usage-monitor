@@ -81,6 +81,8 @@ impl ProviderAdapter for ClaudeUsageAdapter {
             usage_windows: windows,
             source_kind: SourceKind::Internal,
             source_label: "Claude Code OAuth usage endpoint".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         })
     }
 }

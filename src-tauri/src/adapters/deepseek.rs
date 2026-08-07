@@ -71,6 +71,8 @@ impl ProviderAdapter for DeepSeekBalanceAdapter {
             usage_windows: Vec::new(),
             source_kind: SourceKind::Official,
             source_label: "DeepSeek official balance API".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         })
     }
 }

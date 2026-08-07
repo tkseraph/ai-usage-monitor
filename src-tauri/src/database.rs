@@ -12,7 +12,7 @@ use crate::models::{
     MonitorStatus, MonitorType, ProviderId, SourceKind, UsageWindow,
 };
 
-const LATEST_SCHEMA_VERSION: i64 = 3;
+const LATEST_SCHEMA_VERSION: i64 = 5;
 
 #[derive(Clone)]
 pub struct Database {
@@ -274,6 +274,12 @@ impl Database {
     ) -> Result<Monitor, String> {
         let windows = serde_json::to_string(&snapshot.usage_windows)
             .map_err(|_| "Could not encode usage windows".to_string())?;
+        let reset_credit_expiries = snapshot
+            .reset_credit_expiries
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "Could not encode reset credit expiries".to_string())?;
         {
             let connection = self.lock()?;
             connection
@@ -284,6 +290,7 @@ impl Database {
                    usage_windows_json = ?9, status = 'healthy', source_kind = ?10,
                    source_label = ?11, last_success_at = ?12, last_attempt_at = ?12,
                    next_retry_at = NULL, error_message = NULL, consecutive_failures = 0,
+                   reset_credit_count = ?13, reset_credit_expiries_json = ?14,
                    updated_at = ?12
                  WHERE id = ?1",
                     params![
@@ -299,6 +306,8 @@ impl Database {
                         snapshot.source_kind.as_str(),
                         snapshot.source_label,
                         now,
+                        snapshot.reset_credit_count.map(i64::from),
+                        reset_credit_expiries,
                     ],
                 )
                 .map_err(db_error)?;
@@ -466,12 +475,19 @@ impl Database {
 
     pub fn delete_monitor(&self, id: &str) -> Result<(), String> {
         let connection = self.lock()?;
-        let changed = connection
+        let archived = connection
+            .query_row("SELECT archived FROM monitors WHERE id = ?1", [id], |row| {
+                row.get::<_, bool>(0)
+            })
+            .optional()
+            .map_err(db_error)?
+            .ok_or_else(|| "Monitor not found".to_string())?;
+        if !archived {
+            return Err("Archive the monitor before deleting it permanently".into());
+        }
+        connection
             .execute("DELETE FROM monitors WHERE id = ?1", [id])
             .map_err(db_error)?;
-        if changed == 0 {
-            return Err("Monitor not found".into());
-        }
         Ok(())
     }
 
@@ -734,6 +750,8 @@ fn migrate(connection: &mut Connection) -> Result<(), String> {
             1 => MIGRATION_1,
             2 => MIGRATION_2,
             3 => MIGRATION_3,
+            4 => MIGRATION_4,
+            5 => MIGRATION_5,
             _ => return Err("The local database migration is unavailable".into()),
         };
         let transaction = connection.transaction().map_err(db_error)?;
@@ -865,6 +883,19 @@ CREATE INDEX IF NOT EXISTS idx_monitors_connection ON monitors(connection_id);
 CREATE INDEX IF NOT EXISTS idx_connections_provider ON authorization_connections(provider, updated_at);
 ";
 
+const MIGRATION_4: &str = "
+ALTER TABLE monitors ADD COLUMN credential_expires_at TEXT;
+ALTER TABLE monitors ADD COLUMN credential_refreshed_at TEXT;
+";
+
+// Migration 4's credential columns turned out to track the wrong concept (OAuth
+// file expiry rather than Codex reset credits). They stay in place as harmless
+// dead columns; migration 5 adds the columns that actually back the UI.
+const MIGRATION_5: &str = "
+ALTER TABLE monitors ADD COLUMN reset_credit_count INTEGER;
+ALTER TABLE monitors ADD COLUMN reset_credit_expiries_json TEXT;
+";
+
 fn insert_connection_from_monitor(
     connection: &Connection,
     record: &MonitorRecord,
@@ -872,7 +903,11 @@ fn insert_connection_from_monitor(
 ) -> Result<(), String> {
     let method = ConnectionMethod::parse(&record.credential_mode)
         .ok_or_else(|| "Unsupported authorization connection method".to_string())?;
-    let label = connection_label(method, record.credential_path.as_deref());
+    let label = connection_label(
+        method,
+        &record.credential_kind,
+        record.credential_path.as_deref(),
+    );
     connection
         .execute(
             "INSERT OR IGNORE INTO authorization_connections (
@@ -896,9 +931,12 @@ fn insert_connection_from_monitor(
     Ok(())
 }
 
-fn connection_label(method: ConnectionMethod, path: Option<&str>) -> String {
+fn connection_label(method: ConnectionMethod, credential_kind: &str, path: Option<&str>) -> String {
     match method {
         ConnectionMethod::Manual => "macOS Keychain / Windows Credential Manager".into(),
+        ConnectionMethod::DetectedCli if credential_kind == "cliproxyapi_codex_oauth" => {
+            "CLIProxyAPI OAuth file (read-only)".into()
+        }
         ConnectionMethod::DetectedCli => path.unwrap_or("Detected CLI credential").into(),
         ConnectionMethod::OauthCli => path.unwrap_or("Official CLI OAuth").into(),
         ConnectionMethod::OauthApp => "OAuth managed by AI Usage Monitor".into(),
@@ -1050,7 +1088,8 @@ const SELECT_MONITOR: &str =
             c.method, c.credential_kind, c.credential_path, c.credential_store_key, c.status,
             ar.enabled, ar.quota_warning_percent, ar.quota_critical_percent,
             ar.api_balance_threshold, ar.consecutive_failure_threshold,
-            ar.notify_auth_failure
+            ar.notify_auth_failure,
+            m.reset_credit_count, m.reset_credit_expiries_json
      FROM monitors m
      JOIN authorization_connections c ON c.id = m.connection_id
      LEFT JOIN alert_rules ar ON ar.monitor_id = m.id";
@@ -1132,6 +1171,12 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<MonitorRecord> {
             archived: row.get(22)?,
             connection_id: Some(connection_id.clone()),
             credential_source,
+            reset_credit_count: row
+                .get::<_, Option<i64>>(35)?
+                .and_then(|count| u32::try_from(count).ok()),
+            reset_credit_expiries: row
+                .get::<_, Option<String>>(36)?
+                .and_then(|raw| serde_json::from_str(&raw).ok()),
         },
         connection_id,
         connection_status: ConnectionStatus::parse(&connection_status)
@@ -1213,6 +1258,8 @@ mod tests {
                 archived: false,
                 connection_id: Some("connection-1".into()),
                 credential_source: None,
+                reset_credit_count: None,
+                reset_credit_expiries: None,
             },
             connection_id: "connection-1".into(),
             connection_status: ConnectionStatus::Active,
@@ -1262,7 +1309,7 @@ mod tests {
                    applied_at TEXT NOT NULL
                  );
                  INSERT INTO schema_migrations (version, applied_at)
-                 VALUES (4, '2026-08-05T00:00:00Z');",
+                 VALUES (6, '2026-08-05T00:00:00Z');",
             )
             .unwrap();
         drop(connection);
@@ -1426,6 +1473,8 @@ mod tests {
             usage_windows: vec![],
             source_kind: SourceKind::Official,
             source_label: "Official".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         };
         db.update_success("monitor-1", &snapshot, "2026-08-01T00:10:00Z")
             .unwrap();
@@ -1682,6 +1731,8 @@ mod tests {
             usage_windows: vec![],
             source_kind: SourceKind::Official,
             source_label: "Official".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         };
         db.update_success("monitor-1", &snapshot, "2026-08-01T00:10:00Z")
             .unwrap();
@@ -1721,6 +1772,8 @@ mod tests {
             usage_windows: vec![],
             source_kind: SourceKind::Official,
             source_label: "Official".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
         };
         db.update_success("monitor-1", &snapshot, "2026-08-01T00:10:00Z")
             .unwrap();
@@ -1730,6 +1783,15 @@ mod tests {
             db.delete_connection("connection-1").unwrap_err(),
             "Disconnect all linked monitors before removing this connection"
         );
+        assert_eq!(
+            db.delete_monitor("monitor-1").unwrap_err(),
+            "Archive the monitor before deleting it permanently"
+        );
+        assert!(db.get_record("monitor-1").is_ok());
+        assert_eq!(db.list_history(None).unwrap().len(), 1);
+
+        db.set_archived("monitor-1", true, "2026-08-01T00:12:00Z")
+            .unwrap();
         db.delete_monitor("monitor-1").unwrap();
         assert!(db.list_history(None).unwrap().is_empty());
         let remaining_connection = db.get_connection("connection-1").unwrap();
