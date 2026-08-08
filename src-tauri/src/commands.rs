@@ -284,10 +284,9 @@ pub async fn refresh_all(
             .map(|id| refresh_monitor_manual(state.inner().clone(), id)),
     )
     .await;
-    let mut monitors = Vec::with_capacity(results.len());
-    for result in results {
-        monitors.push(result?);
-    }
+    // A single failed refresh must not discard the successful ones; the failure is already
+    // persisted on that monitor via update_failure, so the caller sees it in the record.
+    let monitors = results.into_iter().filter_map(Result::ok).collect();
     Ok(monitors)
 }
 

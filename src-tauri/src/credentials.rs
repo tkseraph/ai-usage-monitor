@@ -124,7 +124,12 @@ impl CredentialStore {
                 }
                 let path = expand_home(reference)?;
                 ensure_reference_stays_in_home(&path)?;
-                let mut secret = read_cli_credential_file(&path)?;
+                let file = open_cli_credential_file(&path)?;
+                // Re-validate containment against the opened descriptor, not the path string, so a
+                // symlink planted between the check above and the open cannot redirect the read
+                // outside the approved home directory.
+                ensure_open_file_stays_in_home(&file)?;
+                let mut secret = read_cli_credential_file(file)?;
                 if record.connection.credential_kind == "cliproxyapi_codex_oauth" {
                     let selected = select_cliproxyapi_codex_fields(&secret);
                     secret.zeroize();
@@ -348,7 +353,7 @@ fn ensure_reference_stays_in_home(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn read_cli_credential_file(path: &Path) -> Result<String, String> {
+fn open_cli_credential_file(path: &Path) -> Result<fs::File, String> {
     if !path.is_absolute() {
         return Err("Credential paths must resolve to an absolute location".into());
     }
@@ -372,9 +377,12 @@ fn read_cli_credential_file(path: &Path) -> Result<String, String> {
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
 
-    let file = options
+    options
         .open(path)
-        .map_err(|_| "Could not safely open the referenced CLI credential file".to_string())?;
+        .map_err(|_| "Could not safely open the referenced CLI credential file".to_string())
+}
+
+fn read_cli_credential_file(file: fs::File) -> Result<String, String> {
     let metadata = file
         .metadata()
         .map_err(|_| "Could not validate the referenced CLI credential file".to_string())?;
@@ -396,6 +404,63 @@ fn read_cli_credential_file(path: &Path) -> Result<String, String> {
         return Err("The referenced CLI credential file exceeds the 1 MiB limit".into());
     }
     Ok(secret)
+}
+
+// Resolves the real path of an already-open file descriptor, immune to the path string being
+// renamed or symlink-swapped after opening. Used to confirm the credential we are about to read
+// still lives inside the approved home directory. Only implemented where the OS gives a clean
+// fd-to-path lookup; elsewhere the path-based pre-check in `ensure_reference_stays_in_home`
+// remains the containment guard.
+#[cfg(target_os = "linux")]
+fn opened_file_path(file: &fs::File) -> Result<PathBuf, String> {
+    use std::os::unix::io::AsRawFd;
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .map_err(|_| "Could not resolve the opened credential file location".to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn opened_file_path(file: &fs::File) -> Result<PathBuf, String> {
+    use std::os::unix::io::AsRawFd;
+    let mut buffer = vec![0_i8; libc::PATH_MAX as usize];
+    let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) };
+    if result != 0 {
+        return Err("Could not resolve the opened credential file location".to_string());
+    }
+    let bytes = unsafe {
+        std::ffi::CStr::from_ptr(buffer.as_ptr())
+            .to_bytes()
+            .to_vec()
+    };
+    let os_string: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(bytes);
+    Ok(PathBuf::from(os_string))
+}
+
+fn ensure_open_file_stays_in_home(file: &fs::File) -> Result<(), String> {
+    ensure_open_file_stays_in_home_inner(file)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn ensure_open_file_stays_in_home_inner(file: &fs::File) -> Result<(), String> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| "Home directory is unavailable".to_string())?
+        .canonicalize()
+        .map_err(|_| "Could not validate the home directory".to_string())?;
+    let real = opened_file_path(file)?
+        .canonicalize()
+        .map_err(|_| "The opened credential file is no longer available".to_string())?;
+    if !real.starts_with(&home) {
+        return Err(
+            "The referenced CLI credential resolved outside the approved home directory".into(),
+        );
+    }
+    Ok(())
+}
+
+// Windows has no libc fd-to-path call here; the reparse-point flags on open plus the path-based
+// containment pre-check already bound the risk, so the descriptor re-check is a no-op.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn ensure_open_file_stays_in_home_inner(_file: &fs::File) -> Result<(), String> {
+    Ok(())
 }
 
 fn metadata_is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
@@ -451,13 +516,17 @@ mod tests {
         root
     }
 
+    fn read_test_file(path: &Path) -> Result<String, String> {
+        open_cli_credential_file(path).and_then(read_cli_credential_file)
+    }
+
     #[test]
     fn accepts_small_regular_credential_files() {
         let root = credential_test_root();
         let path = root.join("auth.json");
         std::fs::write(&path, "{}").unwrap();
         assert!(supported_credential_file(&path));
-        assert_eq!(read_cli_credential_file(&path).unwrap(), "{}");
+        assert_eq!(read_test_file(&path).unwrap(), "{}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -466,12 +535,12 @@ mod tests {
         let root = credential_test_root();
         let path = root.join("auth.json");
         std::fs::write(&path, r#"{"access_token":"first-token"}"#).unwrap();
-        let mut first = read_cli_credential_file(&path).unwrap();
+        let mut first = read_test_file(&path).unwrap();
         assert!(first.contains("first-token"));
         first.zeroize();
 
         std::fs::write(&path, r#"{"access_token":"rotated-token"}"#).unwrap();
-        let mut rotated = read_cli_credential_file(&path).unwrap();
+        let mut rotated = read_test_file(&path).unwrap();
         assert!(rotated.contains("rotated-token"));
         assert!(!rotated.contains("first-token"));
         rotated.zeroize();
@@ -488,7 +557,7 @@ mod tests {
         std::fs::write(&replacement, r#"{"access_token":"new-token"}"#).unwrap();
         std::fs::rename(&replacement, &path).unwrap();
 
-        let mut secret = read_cli_credential_file(&path).unwrap();
+        let mut secret = read_test_file(&path).unwrap();
         assert!(secret.contains("new-token"));
         assert!(!secret.contains("old-token"));
         secret.zeroize();
@@ -500,11 +569,11 @@ mod tests {
         let root = credential_test_root();
         let path = root.join("auth.json");
         std::fs::write(&path, r#"{"access_token":"temporary-token"}"#).unwrap();
-        let mut secret = read_cli_credential_file(&path).unwrap();
+        let mut secret = read_test_file(&path).unwrap();
         secret.zeroize();
         std::fs::remove_file(&path).unwrap();
 
-        let error = read_cli_credential_file(&path).unwrap_err();
+        let error = read_test_file(&path).unwrap_err();
         assert!(error.contains("no longer available"));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -516,7 +585,7 @@ mod tests {
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(MAX_CREDENTIAL_FILE_BYTES + 1).unwrap();
 
-        let error = read_cli_credential_file(&path).unwrap_err();
+        let error = read_test_file(&path).unwrap_err();
         assert!(error.contains("1 MiB"));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -632,17 +701,44 @@ mod tests {
         std::fs::write(&target, "secret").unwrap();
         symlink(&target, &link).unwrap();
         assert!(!supported_credential_file(&link));
-        assert!(read_cli_credential_file(&link)
-            .unwrap_err()
-            .contains("symbolic link"));
+        assert!(read_test_file(&link).unwrap_err().contains("symbolic link"));
 
         std::fs::remove_file(&link).unwrap();
         std::fs::write(&link, "regular-secret").unwrap();
-        let mut regular = read_cli_credential_file(&link).unwrap();
+        let mut regular = read_test_file(&link).unwrap();
         regular.zeroize();
         std::fs::remove_file(&link).unwrap();
         symlink(&target, &link).unwrap();
-        assert!(read_cli_credential_file(&link).is_err());
+        assert!(read_test_file(&link).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn opened_file_check_rejects_files_outside_home() {
+        // Temp dirs live outside the user home, so an opened fd there must fail containment even
+        // though the file itself is a perfectly regular, non-symlink credential file.
+        let root = credential_test_root();
+        let path = root.join("auth.json");
+        std::fs::write(&path, "{}").unwrap();
+        let file = open_cli_credential_file(&path).unwrap();
+        let error = ensure_open_file_stays_in_home(&file).unwrap_err();
+        assert!(error.contains("outside the approved home directory"));
+        drop(file);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn opened_file_check_accepts_files_inside_home() {
+        let home = dirs::home_dir().unwrap();
+        let root = home.join(format!(".usage-monitor-fd-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("auth.json");
+        std::fs::write(&path, "{}").unwrap();
+        let file = open_cli_credential_file(&path).unwrap();
+        ensure_open_file_stays_in_home(&file).unwrap();
+        drop(file);
         let _ = std::fs::remove_dir_all(root);
     }
 }
