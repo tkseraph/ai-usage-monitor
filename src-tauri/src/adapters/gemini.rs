@@ -13,11 +13,6 @@ use super::{
 };
 
 const CODE_ASSIST_BASE: &str = "https://cloudcode-pa.googleapis.com/v1internal";
-const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-// Public installed-application OAuth client metadata used by the upstream Gemini CLI.
-const GEMINI_CLIENT_ID: &str =
-    "REMOVED_GOOGLE_OAUTH_CLIENT_ID";
-const GEMINI_CLIENT_SECRET: &str = "REMOVED_GOOGLE_OAUTH_CLIENT_SECRET";
 
 pub struct GeminiCodeAssistAdapter {
     client: reqwest::Client,
@@ -172,6 +167,12 @@ impl ProviderAdapter for GeminiCodeAssistAdapter {
 }
 
 impl GeminiCodeAssistAdapter {
+    /// Resolve an access token from the Gemini CLI credential file.
+    ///
+    /// Security boundary: we never use the file's `refresh_token` and never
+    /// perform an OAuth token exchange ourselves. If the access token has
+    /// expired, the user must refresh or re-login through the official Gemini
+    /// CLI — this app only reads the credential, it never writes or rotates it.
     async fn resolve_access_token(&self, secret: &str) -> Result<String, AdapterError> {
         if !secret.trim_start().starts_with('{') {
             if secret.trim().is_empty() {
@@ -194,32 +195,11 @@ impl GeminiCodeAssistAdapter {
                 return Ok(token);
             }
         }
-        let refresh_token = payload
-            .get("refresh_token")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                auth("Gemini CLI must refresh its OAuth login before usage can be queried")
-            })?;
-        let response = checked(
-            self.client
-                .post(GOOGLE_TOKEN_URL)
-                .form(&[
-                    ("client_id", GEMINI_CLIENT_ID),
-                    ("client_secret", GEMINI_CLIENT_SECRET),
-                    ("refresh_token", refresh_token),
-                    ("grant_type", "refresh_token"),
-                ])
-                .send()
-                .await,
-            "Google OAuth",
-        )
-        .await?;
-        let refreshed = response_json(response, "Google OAuth").await?;
-        refreshed
-            .get("access_token")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| auth("Google OAuth did not return a refreshed access token"))
+        // Access token expired (or missing). Do NOT touch the refresh token —
+        // ask the user to re-run the official CLI login instead.
+        Err(auth(
+            "Gemini CLI access token has expired; run `gemini` to refresh the login, then retry",
+        ))
     }
 }
 
@@ -228,5 +208,97 @@ fn auth(message: &str) -> AdapterError {
         kind: AdapterErrorKind::AuthRequired,
         message: message.into(),
         retry_after_seconds: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn adapter() -> GeminiCodeAssistAdapter {
+        GeminiCodeAssistAdapter::new(reqwest::Client::new())
+    }
+
+    #[tokio::test]
+    async fn valid_access_token_is_used_without_refresh() {
+        // Build a payload whose expiry_date is far in the future and which
+        // also carries a refresh_token. The adapter must return the access
+        // token directly and never touch the refresh token.
+        let future_ms = (Utc::now().timestamp_millis() + 3_600_000) as f64;
+        let payload = json!({
+            "access_token": "ya29.valid-token",
+            "expiry_date": future_ms,
+            "refresh_token": "should-never-be-used",
+        });
+        let token = adapter()
+            .resolve_access_token(&payload.to_string())
+            .await
+            .unwrap();
+        assert_eq!(token, "ya29.valid-token");
+    }
+
+    #[tokio::test]
+    async fn expired_access_token_returns_auth_required_without_refresh_exchange() {
+        // Expired access token + a refresh_token present. The adapter must
+        // refuse to perform a token exchange and return AuthRequired instead.
+        let past_ms = (Utc::now().timestamp_millis() - 3_600_000) as f64;
+        let payload = json!({
+            "access_token": "ya29.expired-token",
+            "expiry_date": past_ms,
+            "refresh_token": "must-not-be-used",
+        });
+        let err = adapter()
+            .resolve_access_token(&payload.to_string())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, AdapterErrorKind::AuthRequired);
+        assert!(err.message.contains("gemini"));
+    }
+
+    #[tokio::test]
+    async fn missing_expiry_treats_token_as_still_valid() {
+        let payload = json!({
+            "access_token": "ya29.no-expiry",
+            "refresh_token": "must-not-be-used",
+        });
+        let token = adapter()
+            .resolve_access_token(&payload.to_string())
+            .await
+            .unwrap();
+        assert_eq!(token, "ya29.no-expiry");
+    }
+
+    #[tokio::test]
+    async fn non_json_secret_is_treated_as_raw_token() {
+        let token = adapter()
+            .resolve_access_token("raw-access-token")
+            .await
+            .unwrap();
+        assert_eq!(token, "raw-access-token");
+    }
+
+    #[tokio::test]
+    async fn empty_secret_is_auth_error() {
+        let err = adapter().resolve_access_token("   ").await.unwrap_err();
+        assert_eq!(err.kind, AdapterErrorKind::AuthRequired);
+    }
+
+    #[test]
+    fn no_google_oauth_constants_remain() {
+        // Regression guard: the Gemini CLI OAuth client identity and the
+        // token endpoint must not be reintroduced into this adapter. Patterns
+        // are built by concatenation so this test's own source does not match.
+        let source = include_str!("gemini.rs");
+        let forbidden = [
+            concat!("GOCS", "PX-"),
+            concat!("apps.", "googleusercontent.com"),
+            concat!("oauth2.googleapis.com/", "token"),
+            concat!("grant", "_type"),
+            concat!("client", "_secret"),
+        ];
+        for needle in forbidden {
+            assert!(!source.contains(needle), "forbidden OAuth artifact present: {needle}");
+        }
     }
 }

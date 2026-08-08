@@ -135,8 +135,17 @@ export default function App() {
     const targets = monitors.filter((monitor) => monitor.monitorType === type && !monitor.archived).map((monitor) => monitor.id);
     setRefreshingIds((current) => new Set([...current, ...targets]));
     try {
-      await backend.refreshAll(type);
+      const result = await backend.refreshAll(type);
       await reload();
+      const { updated, skipped, failed } = result;
+      if (skipped.length > 0 || failed.length > 0) {
+        const parts = [
+          `${updated.length} ${locale === 'zh-CN' ? '已刷新' : 'refreshed'}`,
+          skipped.length > 0 ? `${skipped.length} ${locale === 'zh-CN' ? '已跳过' : 'skipped'}` : '',
+          failed.length > 0 ? `${failed.length} ${locale === 'zh-CN' ? '失败' : 'failed'}` : '',
+        ].filter(Boolean);
+        setToast(parts.join(' · '));
+      }
     } catch (error) {
       setToast(error instanceof Error ? error.message : String(error));
       await reload();

@@ -741,4 +741,25 @@ mod tests {
         drop(file);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn reading_a_cli_credential_never_modifies_the_file() {
+        let root = credential_test_root();
+        let path = root.join("auth.json");
+        let contents = r#"{"access_token":"token","refresh_token":"keep-me"}"#;
+        std::fs::write(&path, contents).unwrap();
+        let before_meta = std::fs::metadata(&path).unwrap();
+        let before_mtime = before_meta.modified().unwrap();
+        let before_len = before_meta.len();
+
+        let mut read_back = read_test_file(&path).unwrap();
+        assert_eq!(read_back, contents);
+        read_back.zeroize();
+
+        let after_meta = std::fs::metadata(&path).unwrap();
+        assert_eq!(after_meta.len(), before_len);
+        assert_eq!(after_meta.modified().unwrap(), before_mtime);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

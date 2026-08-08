@@ -17,8 +17,10 @@ import type {
   OAuthSessionView,
   ProviderId,
   ReauthorizeMonitorInput,
+  RefreshBatchResult,
   SetAlertRuleInput,
   SwitchMonitorConnectionInput,
+  Capability,
 } from '../types';
 
 const MONITOR_KEY = 'usage-monitor-demo-monitors-v1';
@@ -27,6 +29,21 @@ const HISTORY_KEY = 'usage-monitor-demo-history-v1';
 const SETTINGS_KEY = 'usage-monitor-settings-v1';
 
 export const isTauriRuntime = () => '__TAURI_INTERNALS__' in window;
+
+// Browser-demo copy of the native capability manifest. Kept structurally
+// identical to `src-tauri/src/capabilities.rs` so the demo renders the same
+// Add/Reauthorize choices; the native build is always authoritative.
+const DEMO_CAPABILITIES: Capability[] = [
+  { id: 'openai.codex.usage', provider: 'openai', monitorType: 'coding', products: ['Codex'], status: 'verified', acceptedScopes: ['openai.codex.oauth'], sourceLabel: 'Codex CLI / CLIProxyAPI OAuth' },
+  { id: 'openai.organization.costs', provider: 'openai', monitorType: 'api', products: ['OpenAI API'], status: 'verified', acceptedScopes: ['openai.admin_api_key'], sourceLabel: 'OpenAI organization costs (Admin API key)' },
+  { id: 'zhipu.glm.coding_usage', provider: 'zhipu', monitorType: 'coding', products: ['GLM Coding Plan'], status: 'verified', acceptedScopes: ['zhipu.glm.api_key'], sourceLabel: 'GLM Coding Plan' },
+  { id: 'moonshot.kimi.coding_usage', provider: 'moonshot', monitorType: 'coding', products: ['Kimi Coding'], status: 'verified', acceptedScopes: ['moonshot.kimi.access_token'], sourceLabel: 'Kimi Coding' },
+  { id: 'moonshot.api.balance', provider: 'moonshot', monitorType: 'api', products: ['Moonshot API'], status: 'verified', acceptedScopes: ['moonshot.api_key'], sourceLabel: 'Moonshot API balance' },
+  { id: 'deepseek.api.balance', provider: 'deepseek', monitorType: 'api', products: ['DeepSeek API'], status: 'verified', acceptedScopes: ['deepseek.api_key'], sourceLabel: 'DeepSeek API balance' },
+  { id: 'google.gemini.code_assist', provider: 'google', monitorType: 'coding', products: ['Gemini CLI', 'Gemini Code Assist'], status: 'disabled', acceptedScopes: ['google.gemini.oauth'], sourceLabel: 'Gemini Code Assist internal quota' },
+  { id: 'anthropic.claude.usage', provider: 'anthropic', monitorType: 'coding', products: ['Claude Code'], status: 'verified', acceptedScopes: ['anthropic.claude.oauth'], sourceLabel: 'Claude Code usage' },
+  { id: 'anthropic.organization.costs', provider: 'anthropic', monitorType: 'api', products: ['Anthropic API'], status: 'verified', acceptedScopes: ['anthropic.admin_api_key'], sourceLabel: 'Anthropic organization costs (Admin API key)' },
+];
 
 const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -336,6 +353,11 @@ export const backend = {
     return readDemoConnections();
   },
 
+  async listCapabilities(): Promise<Capability[]> {
+    if (isTauriRuntime()) return invoke<Capability[]>('list_capabilities');
+    return DEMO_CAPABILITIES;
+  },
+
   async oauthCapabilities(provider: ProviderId, monitorType: MonitorType): Promise<OAuthCapability[]> {
     if (isTauriRuntime()) return invoke<OAuthCapability[]>('oauth_capabilities', { provider, monitorType });
     if (monitorType !== 'coding') return [];
@@ -502,14 +524,14 @@ export const backend = {
     return refreshed;
   },
 
-  async refreshAll(monitorType: MonitorType): Promise<Monitor[]> {
-    if (isTauriRuntime()) return invoke<Monitor[]>('refresh_all', { monitorType });
+  async refreshAll(monitorType: MonitorType): Promise<RefreshBatchResult> {
+    if (isTauriRuntime()) return invoke<RefreshBatchResult>('refresh_all', { monitorType });
     const targets = readDemoMonitors().filter((monitor) => monitor.monitorType === monitorType && !monitor.archived);
     const refreshed: Monitor[] = [];
     for (const target of targets) {
       refreshed.push(await this.refreshMonitor(target.id));
     }
-    return refreshed;
+    return { updated: refreshed, skipped: [], failed: [] };
   },
 
   async setMonitorAutoRefresh(id: string, enabled: boolean): Promise<Monitor> {

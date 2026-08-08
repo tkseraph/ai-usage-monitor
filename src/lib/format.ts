@@ -1,14 +1,24 @@
-export function formatDateTime(value: string | undefined, locale: string) {
-  if (!value) return '—';
+export function parseDateSafe(value: string | undefined): Date | undefined {
+  if (!value) return undefined;
   const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
+export function isoTitle(value: string | undefined): string | undefined {
+  return parseDateSafe(value)?.toISOString();
+}
+
+export function formatDateTime(value: string | undefined, locale: string) {
+  const date = parseDateSafe(value);
+  if (!date) return '—';
   return new Intl.DateTimeFormat(locale, {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   }).format(date);
 }
 
 export function formatDateTimeWithZone(value: string | undefined, locale: string) {
-  if (!value) return '—';
-  const date = new Date(value);
+  const date = parseDateSafe(value);
+  if (!date) return '—';
   const parts = new Intl.DateTimeFormat(locale, {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset',
   }).formatToParts(date);
@@ -18,8 +28,9 @@ export function formatDateTimeWithZone(value: string | undefined, locale: string
 }
 
 export function formatRelative(value: string | undefined, locale: string) {
-  if (!value) return '—';
-  const diff = new Date(value).getTime() - Date.now();
+  const date = parseDateSafe(value);
+  if (!date) return '—';
+  const diff = date.getTime() - Date.now();
   const abs = Math.abs(diff);
   const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
   if (abs < 60_000) return formatter.format(Math.round(diff / 1000), 'second');

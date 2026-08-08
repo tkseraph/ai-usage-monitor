@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { Archive, CalendarClock, RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react';
 import { PROVIDER_MAP } from '../data/providers';
-import { compactNumber, formatDateTime, formatDateTimeWithZone, formatMoney, formatNumber, formatRelative } from '../lib/format';
+import { compactNumber, formatDateTime, formatDateTimeWithZone, formatMoney, formatNumber, formatRelative, isoTitle } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import type { Monitor, UsageWindow } from '../types';
 import { ProgressBar, ProviderMark, SourceBadge, StatusBadge, Switch } from './Primitives';
@@ -32,7 +32,7 @@ function UsageWindowRow({ window }: { window: UsageWindow }) {
           {remainingPercent !== undefined ? <><strong>{Math.round(remainingPercent)}%</strong> {t('remaining')}</> : '—'}
         </span>
         {window.resetAt && (
-          <span title={new Date(window.resetAt).toISOString()}>
+          <span title={isoTitle(window.resetAt)}>
             <CalendarClock size={12} /> {window.estimatedReset ? `${t('estimated')} ` : ''}{formatDateTime(window.resetAt, locale)} · {formatRelative(window.resetAt, locale)}
           </span>
         )}
@@ -44,10 +44,15 @@ function UsageWindowRow({ window }: { window: UsageWindow }) {
 function ApiSummary({ monitor }: { monitor: Monitor }) {
   const { t, locale } = useI18n();
   const mode = monitor.billingMode ?? 'unknown';
-  const remainingBudget = monitor.budget !== undefined && monitor.cycleSpend !== undefined
-    ? Math.max(0, monitor.budget - monitor.cycleSpend)
+  // Keep the raw signed difference so we can show real over-budget amounts
+  // instead of clamping them to zero.
+  const budgetDelta = monitor.budget !== undefined && monitor.cycleSpend !== undefined
+    ? monitor.budget - monitor.cycleSpend
     : undefined;
-  const budgetRemainingPercent = monitor.budget && remainingBudget !== undefined ? (remainingBudget / monitor.budget) * 100 : undefined;
+  const overBudget = budgetDelta !== undefined && budgetDelta < 0;
+  const budgetUsedPercent = monitor.budget && monitor.cycleSpend !== undefined
+    ? Math.min(100, Math.max(0, (monitor.cycleSpend / monitor.budget) * 100))
+    : undefined;
 
   if (mode === 'prepaid') {
     return (
@@ -60,11 +65,17 @@ function ApiSummary({ monitor }: { monitor: Monitor }) {
   }
 
   if (mode === 'postpaid') {
+    const headlineValue = budgetDelta !== undefined ? Math.abs(budgetDelta) : monitor.cycleSpend;
+    const headlineLabel = overBudget
+      ? `${t('budget')} · ${t('overBudget')}`
+      : budgetDelta !== undefined
+        ? `${t('budget')} · ${t('remaining')}`
+        : t('cycleSpend');
     return (
       <div className="api-summary">
-        <span className="metric-label">{remainingBudget !== undefined ? `${t('budget')} · ${t('remaining')}` : t('cycleSpend')}</span>
-        <strong className="metric-value">{formatMoney(remainingBudget ?? monitor.cycleSpend, monitor.currency, locale)}</strong>
-        {budgetRemainingPercent !== undefined && <ProgressBar value={budgetRemainingPercent} />}
+        <span className="metric-label">{headlineLabel}</span>
+        <strong className="metric-value">{formatMoney(headlineValue, monitor.currency, locale)}</strong>
+        {budgetUsedPercent !== undefined && <ProgressBar value={budgetUsedPercent} />}
         <span className="metric-subtle">
           {t('cycleSpend')} {formatMoney(monitor.cycleSpend, monitor.currency, locale)}
           {monitor.budget !== undefined ? ` / ${formatMoney(monitor.budget, monitor.currency, locale)}` : ''}
@@ -140,7 +151,7 @@ export function MonitorCard({ monitor, refreshing, onRefresh, onToggleAutoRefres
             {monitor.resetCreditExpiries && monitor.resetCreditExpiries.length > 0 && (
               <div className="reset-credits__list">
                 {monitor.resetCreditExpiries.map((expiresAt, index) => (
-                  <div className="reset-credits__row" key={`${expiresAt}-${index}`} title={new Date(expiresAt).toISOString()}>
+                  <div className="reset-credits__row" key={`${expiresAt}-${index}`} title={isoTitle(expiresAt)}>
                     <span className="reset-credits__nth">{t('resetCreditNth').replace('{n}', String(index + 1))}</span>
                     <strong className="reset-credits__date">{formatDateTimeWithZone(expiresAt, locale)}</strong>
                     <span className="reset-credits__relative">{formatRelative(expiresAt, locale)}</span>

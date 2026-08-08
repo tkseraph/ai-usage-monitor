@@ -15,11 +15,12 @@ import {
 } from 'lucide-react';
 import { DelegatedOAuthPanel } from './DelegatedOAuthPanel';
 import { ProviderMark } from './Primitives';
-import { PROVIDERS, PROVIDER_MAP, VERIFIED_CAPABILITIES } from '../data/providers';
+import { PROVIDERS, PROVIDER_MAP } from '../data/providers';
 import { backend, isTauriRuntime } from '../lib/backend';
 import { useI18n } from '../lib/i18n';
 import type {
   AuthorizationConnection,
+  Capability,
   CreateMonitorInput,
   CredentialCandidate,
   MonitorType,
@@ -51,13 +52,20 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
   const [product, setProduct] = useState('');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
+  const [allCapabilities, setAllCapabilities] = useState<Capability[]>([]);
 
   const definition = PROVIDER_MAP[provider];
-  const capabilities = VERIFIED_CAPABILITIES[provider];
-  const codingAvailable = !isTauriRuntime() || capabilities.coding;
-  const apiAvailable = !isTauriRuntime() || capabilities.api;
-  const typeAvailable = monitorType === 'coding' ? codingAvailable : apiAvailable;
-  const products = monitorType === 'coding' ? definition.codingProducts : definition.apiProducts;
+  const capability = allCapabilities.find(
+    (item) => item.provider === provider && item.monitorType === monitorType,
+  );
+  // In the browser demo there is no native manifest, so everything is allowed;
+  // in the desktop build only capabilities the manifest marks verified are enabled.
+  const typeAvailable = !isTauriRuntime() || capability?.status === 'verified';
+  const codingAvailable = !isTauriRuntime()
+    || allCapabilities.some((item) => item.provider === provider && item.monitorType === 'coding' && item.status === 'verified');
+  const apiAvailable = !isTauriRuntime()
+    || allCapabilities.some((item) => item.provider === provider && item.monitorType === 'api' && item.status === 'verified');
+  const products = capability?.products ?? (monitorType === 'coding' ? definition.codingProducts : definition.apiProducts);
   const openAiAdminRequired = provider === 'openai' && monitorType === 'api';
   const adapterPendingLabel = locale === 'zh-CN' ? '本版本 Adapter 待验证' : 'Adapter pending verification in this build';
   const codingUnavailableLabel = provider === 'alibaba'
@@ -72,11 +80,16 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
     : adapterPendingLabel;
   const stepLabels = [t('stepProvider'), t('stepType'), t('stepCredential'), t('stepDetails')];
 
-  const compatibleConnections = useMemo(() => connections.filter((connection) => (
-    connection.provider === provider
-    && connection.status === 'active'
-    && (connection.method !== 'oauth_cli' || oauthCapabilities.length > 0)
-  )), [connections, oauthCapabilities.length, provider]);
+  const compatibleConnections = useMemo(() => connections.filter((connection) => {
+    if (connection.provider !== provider || connection.status !== 'active') return false;
+    if (connection.method === 'oauth_cli' && oauthCapabilities.length === 0) return false;
+    // In the desktop build, only reuse a connection whose scope is accepted by
+    // this capability. The browser demo keeps the looser provider-level match.
+    if (isTauriRuntime() && capability) {
+      return connection.scopeId !== undefined && capability.acceptedScopes.includes(connection.scopeId);
+    }
+    return true;
+  }), [connections, oauthCapabilities.length, provider, capability]);
 
   const visibleCandidates = useMemo(() => credentialMode === 'oauth_cli'
     ? candidates.filter((candidate) => candidate.oauthEligible)
@@ -91,6 +104,14 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
   useEffect(() => {
     setCredentialKind(openAiAdminRequired ? 'admin_api_key' : 'api_key');
   }, [openAiAdminRequired]);
+
+  useEffect(() => {
+    let active = true;
+    void backend.listCapabilities()
+      .then((items) => { if (active) setAllCapabilities(items); })
+      .catch(() => { if (active) setAllCapabilities([]); });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;

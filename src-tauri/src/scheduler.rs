@@ -11,15 +11,40 @@ use tauri::{AppHandle, Emitter};
 use crate::{models::ConnectionStatus, refresh::refresh_monitor_inner, state::AppState};
 
 pub fn start(app: AppHandle, state: AppState) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(StdDuration::from_secs(15)).await;
-        loop {
-            if let Err(message) = run_due_refreshes(&app, &state).await {
-                eprintln!("scheduler: {message}");
+    // Refresh scheduler: checks for due monitors every minute.
+    tauri::async_runtime::spawn({
+        let state = state.clone();
+        let app = app.clone();
+        async move {
+            tokio::time::sleep(StdDuration::from_secs(15)).await;
+            loop {
+                if let Err(message) = run_due_refreshes(&app, &state).await {
+                    eprintln!("scheduler: {message}");
+                }
+                tokio::time::sleep(StdDuration::from_secs(60)).await;
             }
-            tokio::time::sleep(StdDuration::from_secs(60)).await;
         }
     });
+    // Maintenance scheduler: history retention and cooldown-table cleanup run on
+    // their own daily cadence so they are not gated behind auto-refresh being on
+    // or behind any monitor being due.
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(StdDuration::from_secs(60)).await;
+        loop {
+            if let Err(message) = run_maintenance(&state).await {
+                eprintln!("maintenance: {message}");
+            }
+            tokio::time::sleep(StdDuration::from_secs(24 * 60 * 60)).await;
+        }
+    });
+}
+
+async fn run_maintenance(state: &AppState) -> Result<(), String> {
+    let settings = state.db.get_settings()?;
+    let now = Utc::now().to_rfc3339();
+    state.db.cleanup_history(settings.retention_days, &now)?;
+    state.db.clear_expired_provider_cooldowns(&now)?;
+    Ok(())
 }
 
 async fn run_due_refreshes(app: &AppHandle, state: &AppState) -> Result<(), String> {
@@ -48,9 +73,8 @@ async fn run_due_refreshes(app: &AppHandle, state: &AppState) -> Result<(), Stri
     if results.iter().any(Result::is_ok) {
         let _ = app.emit("monitors-updated", ());
     }
-    state
-        .db
-        .cleanup_history(settings.retention_days, &now.to_rfc3339())?;
+    // History retention is handled by the maintenance task, not here, so that it
+    // still runs when auto-refresh is disabled or no monitor is due.
     Ok(())
 }
 

@@ -99,6 +99,14 @@ pub fn list_connections(
     state.db.list_connections()
 }
 
+/// The single source of truth for which (provider, monitor_type) capabilities
+/// exist in this build. The frontend uses this to drive the Add Monitor and
+/// Reauthorize flows instead of a hard-coded capability table.
+#[tauri::command]
+pub fn list_capabilities() -> &'static [crate::capabilities::Capability] {
+    crate::capabilities::CAPABILITIES
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn oauth_capabilities(provider: ProviderId, monitor_type: MonitorType) -> Vec<OAuthCapability> {
     crate::oauth::capabilities(provider, monitor_type)
@@ -192,6 +200,12 @@ pub fn finalize_oauth_authorization(
                 label: "OAuth managed by AI Usage Monitor".into(),
                 provider_identity: context.provider_identity.map(str::to_string),
                 status: ConnectionStatus::Active,
+                scope_id: crate::capabilities::infer_scope(
+                    context.provider,
+                    ConnectionMethod::OauthApp,
+                    "oauth_token_bundle_v1",
+                )
+                .map(str::to_string),
                 linked_monitor_count: 0,
                 created_at: now.clone(),
                 updated_at: now,
@@ -244,6 +258,12 @@ pub async fn switch_monitor_connection(
     {
         return Err("The selected OAuth connection is not compatible with this monitor".into());
     }
+    let capability = crate::capabilities::capability_for(
+        monitor.monitor.provider,
+        monitor.monitor.monitor_type,
+    )
+    .ok_or_else(|| "This monitor has no registered capability".to_string())?;
+    ensure_connection_compatible(&connection.connection, capability.id)?;
     state.db.switch_monitor_connection(
         &input.monitor_id,
         &input.connection_id,
@@ -277,17 +297,56 @@ pub async fn refresh_monitor(state: State<'_, AppState>, id: String) -> Result<M
 pub async fn refresh_all(
     state: State<'_, AppState>,
     monitor_type: MonitorType,
-) -> Result<Vec<Monitor>, String> {
+) -> Result<crate::models::RefreshBatchResult, String> {
     let ids = state.db.list_ids_by_type(monitor_type)?;
     let results = join_all(
         ids.into_iter()
             .map(|id| refresh_monitor_manual(state.inner().clone(), id)),
     )
     .await;
-    // A single failed refresh must not discard the successful ones; the failure is already
-    // persisted on that monitor via update_failure, so the caller sees it in the record.
-    let monitors = results.into_iter().filter_map(Result::ok).collect();
-    Ok(monitors)
+    // A single failed refresh must not discard the successful ones; failures are
+    // persisted on each monitor via update_failure, and skipped/failed entries are
+    // returned here so the caller can report an accurate per-monitor outcome.
+    let mut updated = Vec::new();
+    let mut skipped = Vec::new();
+    let mut failed = Vec::new();
+    for result in results {
+        match result {
+            Ok(monitor) => updated.push(monitor),
+            Err(message) => {
+                let entry = crate::models::RefreshSkip {
+                    monitor_id: String::new(),
+                    reason: classify_refresh_error(&message).to_string(),
+                    message: Some(message),
+                };
+                match entry.reason.as_str() {
+                    "cooldown" | "in_flight" | "archived" | "auth_required" => skipped.push(entry),
+                    _ => failed.push(entry),
+                }
+            }
+        }
+    }
+    Ok(crate::models::RefreshBatchResult {
+        updated,
+        skipped,
+        failed,
+    })
+}
+
+fn classify_refresh_error(message: &str) -> &'static str {
+    if message == "already_in_flight" {
+        "in_flight"
+    } else if message.contains("rate limited until") {
+        "cooldown"
+    } else if message.contains("Archived monitors") {
+        "archived"
+    } else if message.contains("retry delay is active") {
+        "cooldown"
+    } else if message.contains("reauthorization") || message.contains("auth") {
+        "auth_required"
+    } else {
+        "error"
+    }
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -353,6 +412,9 @@ pub async fn create_monitor(
                     "The selected OAuth connection is not compatible with this monitor".into(),
                 );
             }
+            let capability = crate::capabilities::capability_for(input.provider, input.monitor_type)
+                .ok_or_else(|| "This monitor has no registered capability".to_string())?;
+            ensure_connection_compatible(&connection.connection, capability.id)?;
             (
                 connection_id,
                 connection.connection.method.as_str().to_string(),
@@ -440,6 +502,8 @@ pub async fn create_monitor(
         account_name: input.account_name.trim().to_string(),
         provider_identity: None,
         monitor_type: input.monitor_type,
+        capability_id: crate::capabilities::capability_for(input.provider, input.monitor_type)
+            .map(|cap| cap.id.to_string()),
         plan_tier: None,
         billing_mode: (input.monitor_type == MonitorType::Api).then_some(BillingMode::Unknown),
         currency: None,
@@ -456,6 +520,7 @@ pub async fn create_monitor(
         next_retry_at: None,
         error_message: None,
         consecutive_failures: 0,
+        failure_category: None,
         auto_refresh: true,
         archived: false,
         connection_id: Some(connection_id.clone()),
@@ -811,6 +876,11 @@ fn build_import_records(
                     account_name: monitor.account_name,
                     provider_identity: monitor.provider_identity,
                     monitor_type: monitor.monitor_type,
+                    capability_id: crate::capabilities::capability_for(
+                        monitor.provider,
+                        monitor.monitor_type,
+                    )
+                    .map(|cap| cap.id.to_string()),
                     plan_tier: monitor.plan_tier,
                     billing_mode: monitor.billing_mode,
                     currency: monitor.currency,
@@ -829,6 +899,7 @@ fn build_import_records(
                         "Reconnect a credential after importing this credential-free backup".into(),
                     ),
                     consecutive_failures: 0,
+                    failure_category: None,
                     auto_refresh: monitor.auto_refresh,
                     archived: monitor.archived,
                     connection_id: Some(imported_connection_id.clone()),
@@ -1141,18 +1212,26 @@ fn validate_timestamp(value: &str, field: &str) -> Result<(), String> {
 }
 
 fn verified_adapter_available(provider: ProviderId, monitor_type: MonitorType) -> bool {
-    matches!(
-        (provider, monitor_type),
-        (ProviderId::Openai, MonitorType::Coding | MonitorType::Api)
-            | (ProviderId::Zhipu, MonitorType::Coding)
-            | (ProviderId::Moonshot, MonitorType::Coding | MonitorType::Api)
-            | (ProviderId::Deepseek, MonitorType::Api)
-            | (ProviderId::Google, MonitorType::Coding)
-            | (
-                ProviderId::Anthropic,
-                MonitorType::Coding | MonitorType::Api
-            )
-    )
+    crate::capabilities::verified_adapter_available(provider, monitor_type)
+}
+
+/// The single validator that decides whether an existing connection may drive
+/// a given monitor capability. Used by create, reauthorize, and switch so the
+/// three paths can never drift apart.
+fn ensure_connection_compatible(
+    connection: &crate::models::AuthorizationConnection,
+    capability_id: &str,
+) -> Result<(), String> {
+    let scope = connection.scope_id.as_deref().ok_or_else(|| {
+        "This connection's authorization scope could not be identified; reauthorize it before reuse"
+            .to_string()
+    })?;
+    if !crate::capabilities::connection_scope_allowed(capability_id, scope) {
+        return Err(format!(
+            "This connection (scope {scope}) is not authorized for capability {capability_id}"
+        ));
+    }
+    Ok(())
 }
 
 fn validate_manual_credential_for_monitor(
@@ -1348,6 +1427,7 @@ mod tests {
             label: "/Users/private/.codex/auth.json".into(),
             provider_identity: Some("private@example.com".into()),
             status: crate::models::ConnectionStatus::Active,
+            scope_id: None,
             linked_monitor_count: 1,
             created_at: "2026-08-05T00:00:00Z".into(),
             updated_at: "2026-08-05T00:00:00Z".into(),
@@ -1371,6 +1451,7 @@ mod tests {
                 account_name: "private@example.com".into(),
                 provider_identity: Some("private@example.com".into()),
                 monitor_type: MonitorType::Api,
+                capability_id: None,
                 plan_tier: Some("Private tier".into()),
                 billing_mode: Some(BillingMode::Prepaid),
                 currency: Some("USD".into()),
@@ -1387,6 +1468,7 @@ mod tests {
                 next_retry_at: Some("2026-08-05T00:40:00Z".into()),
                 error_message: Some("Sensitive provider failure".into()),
                 consecutive_failures: 2,
+                failure_category: None,
                 auto_refresh: true,
                 archived: false,
                 connection_id: Some("connection-secret".into()),
@@ -1408,6 +1490,11 @@ mod tests {
             balance: Some(9876.54),
             remaining_percent: Some(17.0),
             status: MonitorStatus::Healthy,
+            cycle_spend: None,
+            budget: None,
+            currency: None,
+            failure_category: None,
+            usage_windows: vec![],
         }];
         let bundle = build_diagnostic_bundle(&[record], &history, &AppSettings::default());
         let json = serde_json::to_string(&bundle).unwrap();

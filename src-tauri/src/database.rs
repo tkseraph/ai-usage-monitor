@@ -12,7 +12,7 @@ use crate::models::{
     MonitorStatus, MonitorType, ProviderId, SourceKind, UsageWindow,
 };
 
-const LATEST_SCHEMA_VERSION: i64 = 5;
+const LATEST_SCHEMA_VERSION: i64 = 8;
 
 #[derive(Clone)]
 pub struct Database {
@@ -80,8 +80,8 @@ impl Database {
             .execute(
                 "INSERT INTO authorization_connections (
                    id, provider, method, credential_kind, label, provider_identity, status,
-                   credential_path, credential_store_key, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                   credential_path, credential_store_key, created_at, updated_at, scope_id
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     record.connection.id,
                     record.connection.provider.as_str(),
@@ -94,6 +94,7 @@ impl Database {
                     record.credential_store_key,
                     record.connection.created_at,
                     record.connection.updated_at,
+                    record.connection.scope_id,
                 ],
             )
             .map_err(db_error)?;
@@ -131,13 +132,15 @@ impl Database {
         store_key: Option<&str>,
         now: &str,
     ) -> Result<(), String> {
+        let provider = self.get_connection(id)?.connection.provider;
+        let scope = crate::capabilities::infer_scope(provider, method, kind);
         let connection = self.lock()?;
         let changed = connection
             .execute(
                 "UPDATE authorization_connections SET method = ?2, credential_kind = ?3,
                    label = ?4, status = 'active', credential_path = ?5,
-                   credential_store_key = ?6, updated_at = ?7 WHERE id = ?1",
-                params![id, method.as_str(), kind, label, path, store_key, now],
+                   credential_store_key = ?6, updated_at = ?7, scope_id = ?8 WHERE id = ?1",
+                params![id, method.as_str(), kind, label, path, store_key, now, scope],
             )
             .map_err(db_error)?;
         if changed == 0 {
@@ -290,6 +293,7 @@ impl Database {
                    usage_windows_json = ?9, status = 'healthy', source_kind = ?10,
                    source_label = ?11, last_success_at = ?12, last_attempt_at = ?12,
                    next_retry_at = NULL, error_message = NULL, consecutive_failures = 0,
+                   failure_category = NULL,
                    reset_credit_count = ?13, reset_credit_expiries_json = ?14,
                    updated_at = ?12
                  WHERE id = ?1",
@@ -324,6 +328,7 @@ impl Database {
         message: &str,
         now: &str,
         next_retry_at: Option<&str>,
+        failure_category: Option<&str>,
     ) -> Result<Monitor, String> {
         {
             let connection = self.lock()?;
@@ -331,8 +336,8 @@ impl Database {
                 .execute(
                     "UPDATE monitors SET status = ?2, error_message = ?3, last_attempt_at = ?4,
                    next_retry_at = ?5, consecutive_failures = consecutive_failures + 1,
-                   updated_at = ?4 WHERE id = ?1",
-                    params![id, status.as_str(), message, now, next_retry_at],
+                   failure_category = ?6, updated_at = ?4 WHERE id = ?1",
+                    params![id, status.as_str(), message, now, next_retry_at, failure_category],
                 )
                 .map_err(db_error)?;
         }
@@ -495,12 +500,14 @@ impl Database {
         let connection = self.lock()?;
         let (sql, parameter): (&str, Option<&str>) = match monitor_id {
             Some(id) => (
-                "SELECT id, monitor_id, captured_at, balance, remaining_percent, status
+                "SELECT id, monitor_id, captured_at, balance, remaining_percent, status,
+                        cycle_spend, budget, currency, failure_category, usage_windows_json
                  FROM snapshots WHERE monitor_id = ?1 ORDER BY captured_at ASC",
                 Some(id),
             ),
             None => (
-                "SELECT id, monitor_id, captured_at, balance, remaining_percent, status
+                "SELECT id, monitor_id, captured_at, balance, remaining_percent, status,
+                        cycle_spend, budget, currency, failure_category, usage_windows_json
                  FROM snapshots ORDER BY captured_at ASC",
                 None,
             ),
@@ -508,6 +515,10 @@ impl Database {
         let mut statement = connection.prepare(sql).map_err(db_error)?;
         let map_row = |row: &Row<'_>| -> rusqlite::Result<HistoryPoint> {
             let status: String = row.get(5)?;
+            let windows_json: Option<String> = row.get(10)?;
+            let usage_windows: Vec<UsageWindow> = windows_json
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
             Ok(HistoryPoint {
                 id: row.get(0)?,
                 monitor_id: row.get(1)?,
@@ -515,6 +526,11 @@ impl Database {
                 balance: row.get(3)?,
                 remaining_percent: row.get(4)?,
                 status: MonitorStatus::parse(&status).ok_or_else(|| invalid_value("status"))?,
+                cycle_spend: row.get(6)?,
+                budget: row.get(7)?,
+                currency: row.get(8)?,
+                failure_category: row.get(9)?,
+                usage_windows,
             })
         };
         if let Some(id) = parameter {
@@ -687,6 +703,56 @@ impl Database {
         Ok(())
     }
 
+    /// Record a hard, provider-wide cooldown. Shared across every monitor of
+    /// the provider and not bypassable by manual refresh.
+    pub fn set_provider_cooldown(
+        &self,
+        provider: ProviderId,
+        blocked_until: &str,
+        reason_category: Option<&str>,
+        now: &str,
+    ) -> Result<(), String> {
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "INSERT INTO provider_cooldowns (provider, blocked_until, reason_category, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(provider) DO UPDATE SET
+                   blocked_until = MAX(blocked_until, excluded.blocked_until),
+                   reason_category = excluded.reason_category,
+                   updated_at = excluded.updated_at",
+                params![provider.as_str(), blocked_until, reason_category, now],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// The current hard cooldown for a provider, if it is still in the future.
+    pub fn provider_cooldown_until(&self, provider: ProviderId, now: &str) -> Result<Option<String>, String> {
+        let connection = self.lock()?;
+        let blocked_until: Option<String> = connection
+            .query_row(
+                "SELECT blocked_until FROM provider_cooldowns WHERE provider = ?1",
+                [provider.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        Ok(blocked_until.filter(|until| until.as_str() > now))
+    }
+
+    /// Remove expired cooldown rows so the table stays small.
+    pub fn clear_expired_provider_cooldowns(&self, now: &str) -> Result<(), String> {
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "DELETE FROM provider_cooldowns WHERE blocked_until <= ?1",
+                [now],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
     fn insert_snapshot(&self, monitor: &Monitor, captured_at: &str) -> Result<(), String> {
         let connection = self.lock()?;
         insert_snapshot_row(&connection, monitor, captured_at)
@@ -708,10 +774,20 @@ fn insert_snapshot_row(
         .usage_windows
         .first()
         .and_then(|window| window.remaining_percent);
+    let windows_json = if monitor.usage_windows.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::to_string(&monitor.usage_windows)
+                .map_err(|_| "Could not encode usage windows".to_string())?,
+        )
+    };
     connection
         .execute(
-            "INSERT INTO snapshots (id, monitor_id, captured_at, balance, remaining_percent, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO snapshots (
+               id, monitor_id, captured_at, balance, remaining_percent, status,
+               cycle_spend, budget, currency, failure_category, usage_windows_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 uuid::Uuid::new_v4().to_string(),
                 monitor.id,
@@ -719,6 +795,11 @@ fn insert_snapshot_row(
                 monitor.balance,
                 remaining,
                 monitor.status.as_str(),
+                monitor.cycle_spend,
+                monitor.budget,
+                monitor.currency,
+                monitor.failure_category,
+                windows_json,
             ],
         )
         .map_err(db_error)?;
@@ -752,6 +833,9 @@ fn migrate(connection: &mut Connection) -> Result<(), String> {
             3 => MIGRATION_3,
             4 => MIGRATION_4,
             5 => MIGRATION_5,
+            6 => MIGRATION_6,
+            7 => MIGRATION_7,
+            8 => MIGRATION_8,
             _ => return Err("The local database migration is unavailable".into()),
         };
         let transaction = connection.transaction().map_err(db_error)?;
@@ -896,6 +980,75 @@ ALTER TABLE monitors ADD COLUMN reset_credit_count INTEGER;
 ALTER TABLE monitors ADD COLUMN reset_credit_expiries_json TEXT;
 ";
 
+// Migration 6 adds a fine-grained authorization scope to connections and a
+// resolved capability id to monitors, so that two connections on the same
+// provider (e.g. a Codex OAuth file vs an OpenAI org Admin key) can no longer
+// be silently interchanged. Scope backfill is conservative: only combinations
+// we can positively identify are assigned a scope; anything ambiguous keeps a
+// NULL scope and must be re-confirmed before it can drive new monitors.
+const MIGRATION_6: &str = "
+ALTER TABLE authorization_connections ADD COLUMN scope_id TEXT;
+ALTER TABLE monitors ADD COLUMN capability_id TEXT;
+
+UPDATE authorization_connections SET scope_id = CASE
+  WHEN provider = 'openai' AND credential_kind = 'admin_api_key' THEN 'openai.admin_api_key'
+  WHEN provider = 'openai' AND credential_kind IN ('codex_cli','cliproxyapi_codex_oauth','oauth_token_bundle_v1') THEN 'openai.codex.oauth'
+  WHEN provider = 'zhipu' AND credential_kind IN ('api_key','env_api_key','access_token') THEN 'zhipu.glm.api_key'
+  WHEN provider = 'moonshot' AND credential_kind IN ('kimi_cli','access_token','oauth_token_bundle_v1') THEN 'moonshot.kimi.access_token'
+  WHEN provider = 'moonshot' AND credential_kind IN ('api_key','env_api_key') THEN 'moonshot.api_key'
+  WHEN provider = 'deepseek' AND credential_kind IN ('api_key','env_api_key') THEN 'deepseek.api_key'
+  WHEN provider = 'google' AND credential_kind IN ('gemini_cli','oauth_token_bundle_v1') THEN 'google.gemini.oauth'
+  WHEN provider = 'anthropic' AND credential_kind = 'admin_api_key' THEN 'anthropic.admin_api_key'
+  WHEN provider = 'anthropic' AND credential_kind IN ('claude_cli','oauth_token_bundle_v1') THEN 'anthropic.claude.oauth'
+  ELSE NULL
+END;
+
+UPDATE monitors SET capability_id = CASE
+  WHEN provider = 'openai' AND monitor_type = 'coding' THEN 'openai.codex.usage'
+  WHEN provider = 'openai' AND monitor_type = 'api' THEN 'openai.organization.costs'
+  WHEN provider = 'zhipu' AND monitor_type = 'coding' THEN 'zhipu.glm.coding_usage'
+  WHEN provider = 'moonshot' AND monitor_type = 'coding' THEN 'moonshot.kimi.coding_usage'
+  WHEN provider = 'moonshot' AND monitor_type = 'api' THEN 'moonshot.api.balance'
+  WHEN provider = 'deepseek' AND monitor_type = 'api' THEN 'deepseek.api.balance'
+  WHEN provider = 'google' AND monitor_type = 'coding' THEN 'google.gemini.code_assist'
+  WHEN provider = 'anthropic' AND monitor_type = 'coding' THEN 'anthropic.claude.usage'
+  WHEN provider = 'anthropic' AND monitor_type = 'api' THEN 'anthropic.organization.costs'
+  ELSE NULL
+END;
+
+CREATE INDEX IF NOT EXISTS idx_connections_scope ON authorization_connections(scope_id);
+CREATE INDEX IF NOT EXISTS idx_monitors_capability ON monitors(capability_id);
+";
+
+// Migration 7 separates a hard, provider-wide cooldown (driven by explicit
+// rate-limit / Retry-After signals) from the per-monitor soft retry backoff,
+// and persists a machine-readable failure category on each monitor so the UI
+// and history can distinguish auth, permission, rate-limit, network, and
+// provider failures instead of only a free-form message.
+const MIGRATION_7: &str = "
+ALTER TABLE monitors ADD COLUMN failure_category TEXT;
+
+CREATE TABLE IF NOT EXISTS provider_cooldowns (
+  provider TEXT PRIMARY KEY,
+  blocked_until TEXT NOT NULL,
+  reason_category TEXT,
+  updated_at TEXT NOT NULL
+);
+";
+
+// Migration 8 makes snapshots self-contained: postpaid monitors now persist
+// cycle spend and budget, every snapshot keeps the full set of usage windows
+// (not just the first window's percent), and the failure category is captured
+// so history can distinguish auth/rate-limit/network/provider failures. Older
+// snapshots keep only the legacy scalar columns and are still readable.
+const MIGRATION_8: &str = "
+ALTER TABLE snapshots ADD COLUMN cycle_spend REAL;
+ALTER TABLE snapshots ADD COLUMN budget REAL;
+ALTER TABLE snapshots ADD COLUMN currency TEXT;
+ALTER TABLE snapshots ADD COLUMN failure_category TEXT;
+ALTER TABLE snapshots ADD COLUMN usage_windows_json TEXT;
+";
+
 fn insert_connection_from_monitor(
     connection: &Connection,
     record: &MonitorRecord,
@@ -912,8 +1065,8 @@ fn insert_connection_from_monitor(
         .execute(
             "INSERT OR IGNORE INTO authorization_connections (
                id, provider, method, credential_kind, label, provider_identity, status,
-               credential_path, credential_store_key, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+               credential_path, credential_store_key, created_at, updated_at, scope_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
             params![
                 record.connection_id,
                 record.monitor.provider.as_str(),
@@ -925,6 +1078,11 @@ fn insert_connection_from_monitor(
                 record.credential_path,
                 record.credential_store_key,
                 now,
+                crate::capabilities::infer_scope(
+                    record.monitor.provider,
+                    method,
+                    &record.credential_kind,
+                ),
             ],
         )
         .map_err(db_error)?;
@@ -961,11 +1119,11 @@ fn insert_monitor_row(
                last_success_at, last_attempt_at, next_retry_at, error_message,
                consecutive_failures, auto_refresh, archived, credential_mode,
                credential_kind, credential_path, credential_store_key, created_at, updated_at,
-               connection_id
+               connection_id, capability_id
              ) VALUES (
                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24,
-               ?25, ?26, ?27, ?28, ?29, ?30
+               ?25, ?26, ?27, ?28, ?29, ?30, ?31
              )",
             params![
                 monitor.id,
@@ -998,6 +1156,7 @@ fn insert_monitor_row(
                 now,
                 now,
                 record.connection_id,
+                monitor.capability_id,
             ],
         )
         .map_err(db_error)?;
@@ -1045,13 +1204,15 @@ const CONNECTION_SELECT_BASE: &str =
     "SELECT c.id, c.provider, c.method, c.credential_kind, c.label,
             c.provider_identity, c.status, c.created_at, c.updated_at,
             c.credential_path, c.credential_store_key,
-            (SELECT COUNT(*) FROM monitors m WHERE m.connection_id = c.id)
+            (SELECT COUNT(*) FROM monitors m WHERE m.connection_id = c.id),
+            c.scope_id
      FROM authorization_connections c";
 
 const CONNECTION_SELECT: &str = "SELECT c.id, c.provider, c.method, c.credential_kind, c.label,
             c.provider_identity, c.status, c.created_at, c.updated_at,
             c.credential_path, c.credential_store_key,
-            (SELECT COUNT(*) FROM monitors m WHERE m.connection_id = c.id)
+            (SELECT COUNT(*) FROM monitors m WHERE m.connection_id = c.id),
+            c.scope_id
      FROM authorization_connections c
      ORDER BY c.provider, c.updated_at DESC";
 
@@ -1073,6 +1234,7 @@ fn row_to_connection(row: &Row<'_>) -> rusqlite::Result<ConnectionRecord> {
             created_at: row.get(7)?,
             updated_at: row.get(8)?,
             linked_monitor_count: row.get(11)?,
+            scope_id: row.get(12)?,
         },
         credential_path: row.get(9)?,
         credential_store_key: row.get(10)?,
@@ -1089,7 +1251,8 @@ const SELECT_MONITOR: &str =
             ar.enabled, ar.quota_warning_percent, ar.quota_critical_percent,
             ar.api_balance_threshold, ar.consecutive_failure_threshold,
             ar.notify_auth_failure,
-            m.reset_credit_count, m.reset_credit_expiries_json
+            m.reset_credit_count, m.reset_credit_expiries_json, m.capability_id,
+            m.failure_category
      FROM monitors m
      JOIN authorization_connections c ON c.id = m.connection_id
      LEFT JOIN alert_rules ar ON ar.monitor_id = m.id";
@@ -1147,6 +1310,13 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<MonitorRecord> {
             account_name: row.get(3)?,
             provider_identity: row.get(4)?,
             monitor_type: parsed_monitor_type,
+            capability_id: row.get::<_, Option<String>>(37)?.or_else(|| {
+                crate::capabilities::capability_for(
+                    ProviderId::parse(&provider)?,
+                    parsed_monitor_type,
+                )
+                .map(|cap| cap.id.to_string())
+            }),
             plan_tier: row.get(6)?,
             billing_mode: billing_mode
                 .as_deref()
@@ -1173,10 +1343,14 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<MonitorRecord> {
             credential_source,
             reset_credit_count: row
                 .get::<_, Option<i64>>(35)?
-                .and_then(|count| u32::try_from(count).ok()),
+                .map(|count| {
+                    u32::try_from(count).map_err(|_| invalid_value("reset_credit_count"))
+                })
+                .transpose()?,
             reset_credit_expiries: row
                 .get::<_, Option<String>>(36)?
                 .and_then(|raw| serde_json::from_str(&raw).ok()),
+            failure_category: row.get(38)?,
         },
         connection_id,
         connection_status: ConnectionStatus::parse(&connection_status)
@@ -1238,6 +1412,7 @@ mod tests {
                 account_name: "Test".into(),
                 provider_identity: None,
                 monitor_type: MonitorType::Api,
+                capability_id: None,
                 plan_tier: None,
                 billing_mode: Some(BillingMode::Unknown),
                 currency: None,
@@ -1254,6 +1429,7 @@ mod tests {
                 next_retry_at: None,
                 error_message: None,
                 consecutive_failures: 0,
+                failure_category: None,
                 auto_refresh: true,
                 archived: false,
                 connection_id: Some("connection-1".into()),
@@ -1309,7 +1485,7 @@ mod tests {
                    applied_at TEXT NOT NULL
                  );
                  INSERT INTO schema_migrations (version, applied_at)
-                 VALUES (6, '2026-08-05T00:00:00Z');",
+                 VALUES (9, '2026-08-05T00:00:00Z');",
             )
             .unwrap();
         drop(connection);
@@ -1430,6 +1606,80 @@ mod tests {
     }
 
     #[test]
+    fn migration_six_backfills_identifiable_scopes_and_leaves_ambiguous_null() {
+        let path = std::env::temp_dir().join(format!(
+            "usage-monitor-migration-six-test-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(MIGRATION_1).unwrap();
+        connection.execute_batch(MIGRATION_2).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_migrations (
+                   version INTEGER PRIMARY KEY,
+                   applied_at TEXT NOT NULL
+                 );
+                 INSERT INTO schema_migrations (version, applied_at) VALUES
+                   (1, '2026-08-01T00:00:00Z'),
+                   (2, '2026-08-02T00:00:00Z');
+                 INSERT INTO monitors (
+                   id, provider, product, account_name, monitor_type, usage_windows_json,
+                   status, source_kind, source_label, consecutive_failures, auto_refresh,
+                   archived, credential_mode, credential_kind, credential_path,
+                   credential_store_key, created_at, updated_at
+                 ) VALUES
+                   -- identifiable: Codex OAuth CLI file
+                   ('codex-monitor', 'openai', 'Codex', 'Codex CLI', 'coding', '[]',
+                    'healthy', 'local', 'Local CLI', 0, 1, 0, 'detected', 'codex_cli',
+                    '/Users/example/.codex/auth.json', NULL,
+                    '2026-08-01T00:00:00Z', '2026-08-01T00:00:00Z'),
+                   -- identifiable: explicit OpenAI admin key
+                   ('admin-monitor', 'openai', 'OpenAI API', 'Admin', 'api', '[]',
+                    'healthy', 'official', 'Official', 0, 1, 0, 'manual', 'admin_api_key', NULL,
+                    'monitor-admin-key', '2026-08-01T00:00:00Z', '2026-08-01T00:00:00Z'),
+                   -- ambiguous: generic env api key on openai (cannot tell admin vs not)
+                   ('env-monitor', 'openai', 'OpenAI API', 'Env', 'api', '[]',
+                    'healthy', 'official', 'Official', 0, 1, 0, 'detected', 'env_api_key', NULL,
+                    NULL, '2026-08-01T00:00:00Z', '2026-08-01T00:00:00Z');",
+            )
+            .unwrap();
+        drop(connection);
+
+        let db = Database::open(&path).unwrap();
+        let codex = db.get_record("codex-monitor").unwrap();
+        let codex_conn = db.get_connection(&codex.connection_id).unwrap();
+        assert_eq!(
+            codex_conn.connection.scope_id.as_deref(),
+            Some("openai.codex.oauth")
+        );
+
+        let admin = db.get_record("admin-monitor").unwrap();
+        let admin_conn = db.get_connection(&admin.connection_id).unwrap();
+        assert_eq!(
+            admin_conn.connection.scope_id.as_deref(),
+            Some("openai.admin_api_key")
+        );
+
+        let env = db.get_record("env-monitor").unwrap();
+        let env_conn = db.get_connection(&env.connection_id).unwrap();
+        assert_eq!(env_conn.connection.scope_id, None);
+
+        // Codex OAuth connection must not be reusable for organization costs.
+        assert!(!crate::capabilities::connection_scope_allowed(
+            "openai.organization.costs",
+            "openai.codex.oauth"
+        ));
+        assert!(crate::capabilities::connection_scope_allowed(
+            "openai.organization.costs",
+            "openai.admin_api_key"
+        ));
+
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn stores_normalized_per_monitor_alert_rules() {
         let (db, path) = test_db();
         db.insert_monitor(&record(), "2026-08-01T00:00:00Z")
@@ -1485,13 +1735,100 @@ mod tests {
                 "Temporary failure",
                 "2026-08-01T00:20:00Z",
                 Some("2026-08-01T00:50:00Z"),
+                Some("network"),
             )
             .unwrap();
         assert_eq!(failed.balance, Some(42.5));
         assert_eq!(failed.currency.as_deref(), Some("CNY"));
         assert_eq!(failed.status, MonitorStatus::Stale);
         assert_eq!(failed.consecutive_failures, 1);
+        assert_eq!(failed.failure_category.as_deref(), Some("network"));
         assert_eq!(db.list_history(Some("monitor-1")).unwrap().len(), 2);
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn provider_cooldown_is_shared_and_expires() {
+        let (db, path) = test_db();
+        let now = "2026-08-01T00:00:00Z";
+        // No cooldown recorded yet.
+        assert_eq!(
+            db.provider_cooldown_until(ProviderId::Openai, now).unwrap(),
+            None
+        );
+        // Record a cooldown 30 minutes out; it is shared across all monitors of
+        // the provider and survives repeated writes (later block wins).
+        db.set_provider_cooldown(
+            ProviderId::Openai,
+            "2026-08-01T00:30:00Z",
+            Some("rate_limit"),
+            now,
+        )
+        .unwrap();
+        assert_eq!(
+            db.provider_cooldown_until(ProviderId::Openai, now).unwrap().as_deref(),
+            Some("2026-08-01T00:30:00Z")
+        );
+        // A shorter cooldown does not shrink the existing block (MAX wins).
+        db.set_provider_cooldown(
+            ProviderId::Openai,
+            "2026-08-01T00:10:00Z",
+            Some("rate_limit"),
+            now,
+        )
+        .unwrap();
+        assert_eq!(
+            db.provider_cooldown_until(ProviderId::Openai, now).unwrap().as_deref(),
+            Some("2026-08-01T00:30:00Z")
+        );
+        // After the block expires it no longer applies, and a cleanup sweep removes it.
+        assert_eq!(
+            db.provider_cooldown_until(ProviderId::Openai, "2026-08-01T01:00:00Z").unwrap(),
+            None
+        );
+        db.clear_expired_provider_cooldowns("2026-08-01T01:00:00Z").unwrap();
+        assert_eq!(
+            db.provider_cooldown_until(ProviderId::Openai, "2026-08-01T00:15:00Z").unwrap(),
+            None
+        );
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn success_clears_failure_category() {
+        let (db, path) = test_db();
+        db.insert_monitor(&record(), "2026-08-01T00:00:00Z").unwrap();
+        db.update_failure(
+            "monitor-1",
+            MonitorStatus::Error,
+            "boom",
+            "2026-08-01T00:10:00Z",
+            None,
+            Some("network"),
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_record("monitor-1").unwrap().monitor.failure_category.as_deref(),
+            Some("network")
+        );
+        let snapshot = AdapterSnapshot {
+            provider_identity: None,
+            plan_tier: None,
+            billing_mode: Some(BillingMode::Prepaid),
+            currency: Some("CNY".into()),
+            balance: Some(1.0),
+            cycle_spend: None,
+            budget: None,
+            usage_windows: vec![],
+            source_kind: SourceKind::Official,
+            source_label: "Official".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
+        };
+        db.update_success("monitor-1", &snapshot, "2026-08-01T00:20:00Z").unwrap();
+        assert_eq!(db.get_record("monitor-1").unwrap().monitor.failure_category, None);
         drop(db);
         let _ = std::fs::remove_file(path);
     }
@@ -1579,6 +1916,11 @@ mod tests {
             balance: Some(12.5),
             remaining_percent: None,
             status: MonitorStatus::Healthy,
+            cycle_spend: None,
+            budget: None,
+            currency: None,
+            failure_category: None,
+            usage_windows: vec![],
         }];
         let settings = AppSettings {
             auto_refresh_enabled: false,
@@ -1742,6 +2084,7 @@ mod tests {
             "Temporary failure",
             "2026-08-01T00:20:00Z",
             None,
+            Some("network"),
         )
         .unwrap();
 

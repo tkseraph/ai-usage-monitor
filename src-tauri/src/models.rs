@@ -171,6 +171,11 @@ pub struct AuthorizationConnection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_identity: Option<String>,
     pub status: ConnectionStatus,
+    /// Fine-grained authorization scope (e.g. `openai.codex.oauth`). `None`
+    /// means the scope could not be positively identified and the connection
+    /// must be re-confirmed before it can drive new monitors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
     pub linked_monitor_count: u32,
     pub created_at: String,
     pub updated_at: String,
@@ -341,6 +346,10 @@ pub struct Monitor {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_identity: Option<String>,
     pub monitor_type: MonitorType,
+    /// Resolved capability identifier (e.g. `openai.codex.usage`). Drives
+    /// which adapters and connection scopes are valid for this monitor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -367,6 +376,10 @@ pub struct Monitor {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
     pub consecutive_failures: u32,
+    /// Machine-readable category of the most recent failure (e.g.
+    /// `rate_limit`, `authentication`). Cleared on success.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_category: Option<String>,
     pub auto_refresh: bool,
     pub archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -401,6 +414,39 @@ pub struct HistoryPoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_percent: Option<f64>,
     pub status: MonitorStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_spend: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_category: Option<String>,
+    /// Full usage-window set captured at this point; empty for legacy rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_windows: Vec<UsageWindow>,
+}
+
+/// One skipped/failed entry in a batch refresh, with a stable reason so the
+/// UI can distinguish cooldown, in-flight, and genuine failures.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshSkip {
+    pub monitor_id: String,
+    /// `cooldown` | `in_flight` | `archived` | `auth_required` | `error`
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Structured outcome of a whole-page refresh so the UI can report
+/// "refreshed N, skipped M, failed K" instead of silently dropping failures.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshBatchResult {
+    pub updated: Vec<Monitor>,
+    pub skipped: Vec<RefreshSkip>,
+    pub failed: Vec<RefreshSkip>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -696,6 +742,7 @@ mod tests {
             account_name: "Test".into(),
             provider_identity: Some("account@example.com".into()),
             monitor_type: MonitorType::Coding,
+            capability_id: None,
             plan_tier: Some("Plus".into()),
             billing_mode: None,
             currency: None,
@@ -712,6 +759,7 @@ mod tests {
             next_retry_at: Some("2026-08-05T01:10:00Z".into()),
             error_message: Some("Safe failure".into()),
             consecutive_failures: 2,
+            failure_category: None,
             auto_refresh: true,
             archived: false,
             connection_id: Some("connection-1".into()),

@@ -1,4 +1,5 @@
 mod adapters;
+mod capabilities;
 mod commands;
 mod credentials;
 mod database;
@@ -54,6 +55,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::list_monitors,
             commands::list_connections,
+            commands::list_capabilities,
             commands::oauth_capabilities,
             commands::begin_delegated_cli_oauth,
             commands::inspect_delegated_cli_oauth,

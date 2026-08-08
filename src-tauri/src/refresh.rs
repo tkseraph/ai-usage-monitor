@@ -7,32 +7,66 @@ use crate::{
     state::AppState,
 };
 
+impl AdapterErrorKind {
+    /// Stable, machine-readable category persisted on the monitor and snapshot.
+    pub fn failure_category(self) -> &'static str {
+        match self {
+            AdapterErrorKind::AuthRequired => "authentication",
+            AdapterErrorKind::PermissionDenied => "permission",
+            AdapterErrorKind::RateLimited => "rate_limit",
+            AdapterErrorKind::Unsupported => "unsupported",
+            AdapterErrorKind::Temporary => "network",
+            AdapterErrorKind::InvalidData => "invalid_response",
+        }
+    }
+}
+
 pub async fn refresh_monitor_inner(state: AppState, id: String) -> Result<Monitor, String> {
-    refresh_monitor_with_policy(state, id, false).await
+    refresh_monitor_with_policy(state, id, RefreshOrigin::Scheduled).await
 }
 
 pub async fn refresh_monitor_manual(state: AppState, id: String) -> Result<Monitor, String> {
-    refresh_monitor_with_policy(state, id, true).await
+    refresh_monitor_with_policy(state, id, RefreshOrigin::Manual).await
 }
 
 pub async fn refresh_monitor_after_authorization(
     state: AppState,
     id: String,
 ) -> Result<Monitor, String> {
-    refresh_monitor_with_policy(state, id, true).await
+    refresh_monitor_with_policy(state, id, RefreshOrigin::Manual).await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshOrigin {
+    Scheduled,
+    Manual,
 }
 
 async fn refresh_monitor_with_policy(
     state: AppState,
     id: String,
-    bypass_retry_delay: bool,
+    origin: RefreshOrigin,
 ) -> Result<Monitor, String> {
     let record = state.db.get_record(&id)?;
     if record.monitor.archived {
         return Err("Archived monitors cannot be refreshed".into());
     }
-    if !bypass_retry_delay {
-        if let Some(until) = retry_blocked_until(&record.monitor, Utc::now()) {
+    let now = Utc::now();
+    let now_text = now.to_rfc3339();
+    // Hard, provider-wide cooldowns (explicit rate-limit / Retry-After) apply to
+    // every refresh origin, including manual single-card and refresh-all.
+    if let Some(until) = state
+        .db
+        .provider_cooldown_until(record.monitor.provider, &now_text)?
+    {
+        return Err(format!(
+            "This provider is rate limited until {until}; manual refresh cannot bypass it"
+        ));
+    }
+    // The per-monitor soft backoff only throttles the scheduler; a manual click
+    // is allowed to retry a routine failure early.
+    if origin == RefreshOrigin::Scheduled {
+        if let Some(until) = retry_blocked_until(&record.monitor, now) {
             return Err(format!(
                 "Refresh is paused until {} because a retry delay is active",
                 until.to_rfc3339()
@@ -42,7 +76,7 @@ async fn refresh_monitor_with_policy(
     {
         let mut in_flight = state.in_flight.lock().await;
         if !in_flight.insert(id.clone()) {
-            return Ok(record.monitor);
+            return Err("already_in_flight".into());
         }
     }
 
@@ -110,6 +144,19 @@ async fn refresh_monitor_exclusive(
                 );
             }
             let next = next_retry(&error, &now, record.monitor.consecutive_failures + 1);
+            // An explicit rate-limit is a hard, provider-wide signal: record a
+            // cooldown that every monitor of this provider (and every refresh
+            // origin, including manual) must respect.
+            if error.kind == AdapterErrorKind::RateLimited {
+                if let Some(until) = next.as_deref() {
+                    let _ = state.db.set_provider_cooldown(
+                        record.monitor.provider,
+                        until,
+                        Some(error.kind.failure_category()),
+                        &now_text,
+                    );
+                }
+            }
             let status = error.status(record.monitor.last_success_at.is_some());
             let updated = state.db.update_failure(
                 &record.monitor.id,
@@ -117,6 +164,7 @@ async fn refresh_monitor_exclusive(
                 &error.message,
                 &now_text,
                 next.as_deref(),
+                Some(error.kind.failure_category()),
             )?;
             crate::notifications::after_failure(state, &record.monitor, &updated, &now_text);
             Ok(updated)
@@ -210,6 +258,7 @@ mod tests {
                 account_name: id.into(),
                 provider_identity: None,
                 monitor_type: MonitorType::Api,
+                capability_id: None,
                 plan_tier: None,
                 billing_mode: Some(BillingMode::Prepaid),
                 currency: Some("CNY".into()),
@@ -226,6 +275,7 @@ mod tests {
                 next_retry_at: None,
                 error_message: None,
                 consecutive_failures: 0,
+                failure_category: None,
                 auto_refresh: true,
                 archived,
                 connection_id: Some("shared-connection".into()),

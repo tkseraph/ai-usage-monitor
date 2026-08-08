@@ -22,9 +22,24 @@ export interface AuthorizationConnection {
   label: string;
   providerIdentity?: string;
   status: ConnectionStatus;
+  /** Fine-grained authorization scope (e.g. `openai.codex.oauth`). */
+  scopeId?: string;
   linkedMonitorCount: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export type CapabilityStatus = 'verified' | 'disabled';
+
+/** One monitorable capability as reported by the native manifest. */
+export interface Capability {
+  id: string;
+  provider: ProviderId;
+  monitorType: MonitorType;
+  products: string[];
+  status: CapabilityStatus;
+  acceptedScopes: string[];
+  sourceLabel: string;
 }
 
 export interface OAuthCapability {
@@ -157,6 +172,23 @@ export interface Monitor {
   credentialSource?: string;
   resetCreditCount?: number;
   resetCreditExpiries?: string[];
+  /** Machine-readable category of the most recent failure, if any. */
+  failureCategory?: string;
+}
+
+/** One skipped/failed entry in a batch refresh. */
+export interface RefreshSkip {
+  monitorId: string;
+  /** `cooldown` | `in_flight` | `archived` | `auth_required` | `error` */
+  reason: string;
+  message?: string;
+}
+
+/** Structured outcome of a whole-page refresh. */
+export interface RefreshBatchResult {
+  updated: Monitor[];
+  skipped: RefreshSkip[];
+  failed: RefreshSkip[];
 }
 
 export interface HistoryPoint {
@@ -166,6 +198,12 @@ export interface HistoryPoint {
   balance?: number;
   remainingPercent?: number;
   status: MonitorStatus;
+  cycleSpend?: number;
+  budget?: number;
+  currency?: string;
+  failureCategory?: string;
+  /** Full usage-window set captured at this point; empty for legacy rows. */
+  usageWindows?: UsageWindow[];
 }
 
 export interface AppSettings {

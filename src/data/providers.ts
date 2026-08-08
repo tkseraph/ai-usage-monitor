@@ -31,14 +31,4 @@ export const PROVIDERS: ProviderDefinition[] = [
   },
 ];
 
-export const VERIFIED_CAPABILITIES: Record<ProviderId, { coding: boolean; api: boolean }> = {
-  openai: { coding: true, api: true },
-  alibaba: { coding: false, api: false },
-  zhipu: { coding: true, api: false },
-  moonshot: { coding: true, api: true },
-  deepseek: { coding: false, api: true },
-  google: { coding: true, api: false },
-  anthropic: { coding: true, api: true },
-};
-
 export const PROVIDER_MAP = Object.fromEntries(PROVIDERS.map((provider) => [provider.id, provider])) as Record<ProviderId, ProviderDefinition>;
