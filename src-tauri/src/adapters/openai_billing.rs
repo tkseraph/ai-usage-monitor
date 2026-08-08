@@ -55,45 +55,7 @@ impl ProviderAdapter for OpenAICostAdapter {
         )
         .await?;
         let payload = json(response, "OpenAI organization billing").await?;
-        let buckets = payload
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("OpenAI did not return organization cost buckets"))?;
-        let mut total = 0.0;
-        let mut observed_amount = false;
-        let mut currency: Option<String> = None;
-        for result in buckets
-            .iter()
-            .filter_map(|bucket| bucket.get("results").and_then(Value::as_array))
-            .flatten()
-        {
-            let amount = result
-                .pointer("/amount/value")
-                .and_then(number)
-                .or_else(|| result.get("amount").and_then(number));
-            let Some(amount) = amount else {
-                continue;
-            };
-            let item_currency = result
-                .pointer("/amount/currency")
-                .or_else(|| result.get("currency"))
-                .and_then(Value::as_str)
-                .map(|value| value.to_ascii_uppercase());
-            if let (Some(existing), Some(candidate)) = (&currency, &item_currency) {
-                if existing != candidate {
-                    return Err(invalid("OpenAI returned costs in multiple currencies"));
-                }
-            }
-            if currency.is_none() {
-                currency = item_currency;
-            }
-            observed_amount = true;
-            total += amount;
-        }
-        if !observed_amount && !buckets.is_empty() {
-            return Err(invalid("OpenAI cost buckets contained no readable amounts"));
-        }
-
+        let (total, currency) = aggregate_cost_buckets(&payload)?;
         Ok(AdapterSnapshot {
             provider_identity: None,
             plan_tier: None,
@@ -109,6 +71,50 @@ impl ProviderAdapter for OpenAICostAdapter {
             reset_credit_expiries: None,
         })
     }
+}
+
+/// Sum the daily cost buckets into a single cycle spend, preserving the
+/// original currency. Pure and fixture-testable.
+fn aggregate_cost_buckets(payload: &Value) -> Result<(f64, Option<String>), AdapterError> {
+    let buckets = payload
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("OpenAI did not return organization cost buckets"))?;
+    let mut total = 0.0;
+    let mut observed_amount = false;
+    let mut currency: Option<String> = None;
+    for result in buckets
+        .iter()
+        .filter_map(|bucket| bucket.get("results").and_then(Value::as_array))
+        .flatten()
+    {
+        let amount = result
+            .pointer("/amount/value")
+            .and_then(number)
+            .or_else(|| result.get("amount").and_then(number));
+        let Some(amount) = amount else {
+            continue;
+        };
+        let item_currency = result
+            .pointer("/amount/currency")
+            .or_else(|| result.get("currency"))
+            .and_then(Value::as_str)
+            .map(|value| value.to_ascii_uppercase());
+        if let (Some(existing), Some(candidate)) = (&currency, &item_currency) {
+            if existing != candidate {
+                return Err(invalid("OpenAI returned costs in multiple currencies"));
+            }
+        }
+        if currency.is_none() {
+            currency = item_currency;
+        }
+        observed_amount = true;
+        total += amount;
+    }
+    if !observed_amount && !buckets.is_empty() {
+        return Err(invalid("OpenAI cost buckets contained no readable amounts"));
+    }
+    Ok((total, currency))
 }
 
 fn require_admin_api_key(secret: &str) -> Result<String, AdapterError> {
@@ -156,5 +162,57 @@ mod tests {
             require_admin_api_key("  sk-admin-example  ").unwrap(),
             "sk-admin-example"
         );
+    }
+
+    #[test]
+    fn sums_daily_cost_buckets_into_cycle_spend() {
+        let payload = serde_json::json!({"data": [
+            {"results": [{"amount": {"value": 3.00, "currency": "usd"}}]},
+            {"results": [{"amount": {"value": 1.75, "currency": "USD"}}]},
+        ]});
+        let (total, currency) = aggregate_cost_buckets(&payload).unwrap();
+        assert!((total - 4.75).abs() < 1e-9);
+        assert_eq!(currency.as_deref(), Some("USD"));
+    }
+
+    #[test]
+    fn accepts_flat_amount_field() {
+        let payload = serde_json::json!({"data": [
+            {"results": [{"amount": 2.50, "currency": "USD"}]},
+        ]});
+        let (total, _) = aggregate_cost_buckets(&payload).unwrap();
+        assert!((total - 2.50).abs() < 1e-9);
+    }
+
+    #[test]
+    fn empty_bucket_list_yields_zero_spend() {
+        let payload = serde_json::json!({"data": []});
+        let (total, currency) = aggregate_cost_buckets(&payload).unwrap();
+        assert_eq!(total, 0.0);
+        assert_eq!(currency, None);
+    }
+
+    #[test]
+    fn buckets_without_amounts_are_invalid_data() {
+        let payload = serde_json::json!({"data": [{"results": [{"line_item": "x"}]}]});
+        let err = aggregate_cost_buckets(&payload).unwrap_err();
+        assert_eq!(err.kind, AdapterErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn mixed_currencies_are_rejected() {
+        let payload = serde_json::json!({"data": [
+            {"results": [{"amount": {"value": 1.0}, "currency": "USD"}]},
+            {"results": [{"amount": {"value": 1.0}, "currency": "JPY"}]},
+        ]});
+        let err = aggregate_cost_buckets(&payload).unwrap_err();
+        assert_eq!(err.kind, AdapterErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn missing_data_field_is_invalid_data() {
+        let payload = serde_json::json!({});
+        let err = aggregate_cost_buckets(&payload).unwrap_err();
+        assert_eq!(err.kind, AdapterErrorKind::InvalidData);
     }
 }

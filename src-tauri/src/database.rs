@@ -122,6 +122,7 @@ impl Database {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn set_connection_reference(
         &self,
         id: &str,
@@ -140,7 +141,16 @@ impl Database {
                 "UPDATE authorization_connections SET method = ?2, credential_kind = ?3,
                    label = ?4, status = 'active', credential_path = ?5,
                    credential_store_key = ?6, updated_at = ?7, scope_id = ?8 WHERE id = ?1",
-                params![id, method.as_str(), kind, label, path, store_key, now, scope],
+                params![
+                    id,
+                    method.as_str(),
+                    kind,
+                    label,
+                    path,
+                    store_key,
+                    now,
+                    scope
+                ],
             )
             .map_err(db_error)?;
         if changed == 0 {
@@ -337,7 +347,14 @@ impl Database {
                     "UPDATE monitors SET status = ?2, error_message = ?3, last_attempt_at = ?4,
                    next_retry_at = ?5, consecutive_failures = consecutive_failures + 1,
                    failure_category = ?6, updated_at = ?4 WHERE id = ?1",
-                    params![id, status.as_str(), message, now, next_retry_at, failure_category],
+                    params![
+                        id,
+                        status.as_str(),
+                        message,
+                        now,
+                        next_retry_at,
+                        failure_category
+                    ],
                 )
                 .map_err(db_error)?;
         }
@@ -728,7 +745,11 @@ impl Database {
     }
 
     /// The current hard cooldown for a provider, if it is still in the future.
-    pub fn provider_cooldown_until(&self, provider: ProviderId, now: &str) -> Result<Option<String>, String> {
+    pub fn provider_cooldown_until(
+        &self,
+        provider: ProviderId,
+        now: &str,
+    ) -> Result<Option<String>, String> {
         let connection = self.lock()?;
         let blocked_until: Option<String> = connection
             .query_row(
@@ -1343,9 +1364,7 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<MonitorRecord> {
             credential_source,
             reset_credit_count: row
                 .get::<_, Option<i64>>(35)?
-                .map(|count| {
-                    u32::try_from(count).map_err(|_| invalid_value("reset_credit_count"))
-                })
+                .map(|count| u32::try_from(count).map_err(|_| invalid_value("reset_credit_count")))
                 .transpose()?,
             reset_credit_expiries: row
                 .get::<_, Option<String>>(36)?
@@ -1767,7 +1786,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            db.provider_cooldown_until(ProviderId::Openai, now).unwrap().as_deref(),
+            db.provider_cooldown_until(ProviderId::Openai, now)
+                .unwrap()
+                .as_deref(),
             Some("2026-08-01T00:30:00Z")
         );
         // A shorter cooldown does not shrink the existing block (MAX wins).
@@ -1779,17 +1800,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            db.provider_cooldown_until(ProviderId::Openai, now).unwrap().as_deref(),
+            db.provider_cooldown_until(ProviderId::Openai, now)
+                .unwrap()
+                .as_deref(),
             Some("2026-08-01T00:30:00Z")
         );
         // After the block expires it no longer applies, and a cleanup sweep removes it.
         assert_eq!(
-            db.provider_cooldown_until(ProviderId::Openai, "2026-08-01T01:00:00Z").unwrap(),
+            db.provider_cooldown_until(ProviderId::Openai, "2026-08-01T01:00:00Z")
+                .unwrap(),
             None
         );
-        db.clear_expired_provider_cooldowns("2026-08-01T01:00:00Z").unwrap();
+        db.clear_expired_provider_cooldowns("2026-08-01T01:00:00Z")
+            .unwrap();
         assert_eq!(
-            db.provider_cooldown_until(ProviderId::Openai, "2026-08-01T00:15:00Z").unwrap(),
+            db.provider_cooldown_until(ProviderId::Openai, "2026-08-01T00:15:00Z")
+                .unwrap(),
             None
         );
         drop(db);
@@ -1799,7 +1825,8 @@ mod tests {
     #[test]
     fn success_clears_failure_category() {
         let (db, path) = test_db();
-        db.insert_monitor(&record(), "2026-08-01T00:00:00Z").unwrap();
+        db.insert_monitor(&record(), "2026-08-01T00:00:00Z")
+            .unwrap();
         db.update_failure(
             "monitor-1",
             MonitorStatus::Error,
@@ -1810,7 +1837,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            db.get_record("monitor-1").unwrap().monitor.failure_category.as_deref(),
+            db.get_record("monitor-1")
+                .unwrap()
+                .monitor
+                .failure_category
+                .as_deref(),
             Some("network")
         );
         let snapshot = AdapterSnapshot {
@@ -1827,8 +1858,12 @@ mod tests {
             reset_credit_count: None,
             reset_credit_expiries: None,
         };
-        db.update_success("monitor-1", &snapshot, "2026-08-01T00:20:00Z").unwrap();
-        assert_eq!(db.get_record("monitor-1").unwrap().monitor.failure_category, None);
+        db.update_success("monitor-1", &snapshot, "2026-08-01T00:20:00Z")
+            .unwrap();
+        assert_eq!(
+            db.get_record("monitor-1").unwrap().monitor.failure_category,
+            None
+        );
         drop(db);
         let _ = std::fs::remove_file(path);
     }

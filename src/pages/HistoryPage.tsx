@@ -7,21 +7,21 @@ import { formatDateTime, formatMoney, parseDateSafe } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import type { HistoryPoint, Monitor, UsageWindow } from '../types';
 
-type Metric = 'used' | 'balance' | 'spend';
+export type Metric = 'used' | 'balance' | 'spend';
 
 /** Escape one CSV cell per RFC 4180 (quote doubling + quoting on separators). */
-function csvCell(value: string | number): string {
+export function csvCell(value: string | number): string {
   const text = String(value);
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 /** Cross-platform safe filename fragment. */
-function safeFilename(value: string): string {
+export function safeFilename(value: string): string {
   return value.replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '') || 'monitor';
 }
 
 /** Whether a history point carries a usable value for the chosen metric. */
-function metricValue(point: HistoryPoint, metric: Metric, windowId: string | undefined): number | undefined {
+export function metricValue(point: HistoryPoint, metric: Metric, windowId: string | undefined): number | undefined {
   if (metric === 'balance') return point.balance;
   if (metric === 'spend') return point.cycleSpend;
   // used percent: prefer the full window set, fall back to the legacy scalar.

@@ -135,11 +135,8 @@ fn parse_window(value: &Value, fallback: &str, index: usize) -> Option<UsageWind
         .get("used_percent")
         .or_else(|| value.get("usedPercent"))
         .and_then(number)
-        .map(safe_percent);
-    let remaining_percent = used_percent.map(|used| 100.0 - used);
-    if used_percent.is_none() {
-        return None;
-    }
+        .map(safe_percent)?;
+    let remaining_percent = Some(100.0 - used_percent);
     let seconds = value
         .get("limit_window_seconds")
         .or_else(|| value.get("limitWindowSeconds"))
@@ -168,7 +165,7 @@ fn parse_window(value: &Value, fallback: &str, index: usize) -> Option<UsageWind
         id: format!("codex-window-{index}"),
         label,
         remaining_percent,
-        used_percent,
+        used_percent: Some(used_percent),
         remaining: None,
         used: None,
         total: None,

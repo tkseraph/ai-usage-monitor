@@ -43,38 +43,43 @@ impl ProviderAdapter for DeepSeekBalanceAdapter {
         )
         .await?;
         let payload = json(response, "DeepSeek").await?;
-        let balances = payload
-            .get("balance_infos")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("DeepSeek did not return account balance information"))?;
-        let selected = balances
-            .iter()
-            .find(|item| item.get("total_balance").and_then(number).is_some())
-            .ok_or_else(|| invalid("DeepSeek did not return a numeric account balance"))?;
-        let balance = selected
-            .get("total_balance")
-            .and_then(number)
-            .ok_or_else(|| invalid("DeepSeek did not return a numeric account balance"))?;
-        let currency = selected
-            .get("currency")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-
-        Ok(AdapterSnapshot {
-            provider_identity: None,
-            plan_tier: None,
-            billing_mode: Some(BillingMode::Prepaid),
-            currency,
-            balance: Some(balance),
-            cycle_spend: None,
-            budget: None,
-            usage_windows: Vec::new(),
-            source_kind: SourceKind::Official,
-            source_label: "DeepSeek official balance API".into(),
-            reset_credit_count: None,
-            reset_credit_expiries: None,
-        })
+        parse_snapshot(&payload)
     }
+}
+
+/// Parse the DeepSeek balance payload. Pure and fixture-testable.
+fn parse_snapshot(payload: &Value) -> Result<AdapterSnapshot, AdapterError> {
+    let balances = payload
+        .get("balance_infos")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("DeepSeek did not return account balance information"))?;
+    let selected = balances
+        .iter()
+        .find(|item| item.get("total_balance").and_then(number).is_some())
+        .ok_or_else(|| invalid("DeepSeek did not return a numeric account balance"))?;
+    let balance = selected
+        .get("total_balance")
+        .and_then(number)
+        .ok_or_else(|| invalid("DeepSeek did not return a numeric account balance"))?;
+    let currency = selected
+        .get("currency")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    Ok(AdapterSnapshot {
+        provider_identity: None,
+        plan_tier: None,
+        billing_mode: Some(BillingMode::Prepaid),
+        currency,
+        balance: Some(balance),
+        cycle_spend: None,
+        budget: None,
+        usage_windows: Vec::new(),
+        source_kind: SourceKind::Official,
+        source_label: "DeepSeek official balance API".into(),
+        reset_credit_count: None,
+        reset_credit_expiries: None,
+    })
 }
 
 fn invalid(message: &str) -> AdapterError {
@@ -82,5 +87,59 @@ fn invalid(message: &str) -> AdapterError {
         kind: AdapterErrorKind::InvalidData,
         message: message.into(),
         retry_after_seconds: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_balance_and_currency() {
+        let payload = json!({
+            "balance_infos": [
+                {"currency": "CNY", "total_balance": "48.50"}
+            ]
+        });
+        let snapshot = parse_snapshot(&payload).unwrap();
+        assert_eq!(snapshot.balance, Some(48.50));
+        assert_eq!(snapshot.currency.as_deref(), Some("CNY"));
+        assert_eq!(snapshot.billing_mode, Some(BillingMode::Prepaid));
+    }
+
+    #[test]
+    fn picks_first_numeric_balance_when_multiple_present() {
+        let payload = json!({
+            "balance_infos": [
+                {"currency": "CNY", "total_balance": null},
+                {"currency": "CNY", "total_balance": 10.0}
+            ]
+        });
+        let snapshot = parse_snapshot(&payload).unwrap();
+        assert_eq!(snapshot.balance, Some(10.0));
+    }
+
+    #[test]
+    fn missing_balance_infos_is_invalid_data_not_zero() {
+        let payload = json!({});
+        let err = parse_snapshot(&payload).unwrap_err();
+        assert_eq!(err.kind, AdapterErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn non_numeric_balance_is_invalid_data_not_zero() {
+        let payload =
+            json!({"balance_infos": [{"currency": "CNY", "total_balance": "unavailable"}]});
+        let err = parse_snapshot(&payload).unwrap_err();
+        assert_eq!(err.kind, AdapterErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn missing_currency_is_allowed() {
+        let payload = json!({"balance_infos": [{"total_balance": 5.0}]});
+        let snapshot = parse_snapshot(&payload).unwrap();
+        assert_eq!(snapshot.balance, Some(5.0));
+        assert_eq!(snapshot.currency, None);
     }
 }

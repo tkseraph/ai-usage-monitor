@@ -139,7 +139,10 @@ pub const CAPABILITIES: &[Capability] = &[
     },
 ];
 
-pub fn capability_for(provider: ProviderId, monitor_type: MonitorType) -> Option<&'static Capability> {
+pub fn capability_for(
+    provider: ProviderId,
+    monitor_type: MonitorType,
+) -> Option<&'static Capability> {
     CAPABILITIES
         .iter()
         .find(|cap| cap.provider == provider && cap.monitor_type == monitor_type)
@@ -240,7 +243,10 @@ mod tests {
     fn google_coding_is_disabled() {
         let cap = capability_for(ProviderId::Google, MonitorType::Coding).unwrap();
         assert_eq!(cap.status, CapabilityStatus::Disabled);
-        assert!(!verified_adapter_available(ProviderId::Google, MonitorType::Coding));
+        assert!(!verified_adapter_available(
+            ProviderId::Google,
+            MonitorType::Coding
+        ));
     }
 
     #[test]
@@ -266,7 +272,11 @@ mod tests {
     #[test]
     fn ambiguous_openai_env_key_is_not_guessed() {
         assert_eq!(
-            infer_scope(ProviderId::Openai, ConnectionMethod::DetectedCli, "env_api_key"),
+            infer_scope(
+                ProviderId::Openai,
+                ConnectionMethod::DetectedCli,
+                "env_api_key"
+            ),
             None
         );
     }

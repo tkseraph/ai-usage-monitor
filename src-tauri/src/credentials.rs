@@ -435,11 +435,56 @@ fn opened_file_path(file: &fs::File) -> Result<PathBuf, String> {
     Ok(PathBuf::from(os_string))
 }
 
+// Windows resolves the real path of an already-open handle via
+// GetFinalPathNameByHandleW, which is immune to the path string being renamed
+// or symlink-swapped after opening. This closes the containment gap left by the
+// path-based pre-check alone.
+#[cfg(target_os = "windows")]
+fn opened_file_path(file: &fs::File) -> Result<PathBuf, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, VOLUME_NAME_DOS,
+    };
+
+    let handle = file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    // Grow the buffer until the path fits. GetFinalPathNameByHandleW returns the
+    // required length when the buffer is too small, or the written length on success.
+    let mut capacity: u32 = 260; // MAX_PATH
+    loop {
+        let mut buffer = vec![0_u16; capacity as usize];
+        let written = unsafe {
+            GetFinalPathNameByHandleW(
+                handle,
+                buffer.as_mut_ptr(),
+                capacity,
+                VOLUME_NAME_DOS | FILE_NAME_NORMALIZED,
+            )
+        };
+        if written == 0 {
+            return Err("Could not resolve the opened credential file location".to_string());
+        }
+        if written >= capacity {
+            capacity = written + 1;
+            continue;
+        }
+        buffer.truncate(written as usize);
+        let raw = String::from_utf16_lossy(&buffer);
+        // Strip the \\?\ extended-length prefix so the result canonicalizes and
+        // compares cleanly against the home directory.
+        let stripped = raw
+            .strip_prefix("\\\\?\\UNC\\")
+            .map(|rest| format!("\\\\{rest}"))
+            .or_else(|| raw.strip_prefix("\\\\?\\").map(str::to_owned))
+            .unwrap_or(raw);
+        return Ok(PathBuf::from(stripped));
+    }
+}
+
 fn ensure_open_file_stays_in_home(file: &fs::File) -> Result<(), String> {
     ensure_open_file_stays_in_home_inner(file)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn ensure_open_file_stays_in_home_inner(file: &fs::File) -> Result<(), String> {
     let home = dirs::home_dir()
         .ok_or_else(|| "Home directory is unavailable".to_string())?
@@ -456,9 +501,9 @@ fn ensure_open_file_stays_in_home_inner(file: &fs::File) -> Result<(), String> {
     Ok(())
 }
 
-// Windows has no libc fd-to-path call here; the reparse-point flags on open plus the path-based
-// containment pre-check already bound the risk, so the descriptor re-check is a no-op.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+// Other platforms fall back to the reparse-point flags on open plus the
+// path-based containment pre-check; there is no clean fd-to-path lookup here.
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn ensure_open_file_stays_in_home_inner(_file: &fs::File) -> Result<(), String> {
     Ok(())
 }

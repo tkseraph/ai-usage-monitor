@@ -25,6 +25,7 @@ pub fn run() {
     let adapters = AdapterRegistry::new().expect("provider HTTP client initialization failed");
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),

@@ -258,11 +258,9 @@ pub async fn switch_monitor_connection(
     {
         return Err("The selected OAuth connection is not compatible with this monitor".into());
     }
-    let capability = crate::capabilities::capability_for(
-        monitor.monitor.provider,
-        monitor.monitor.monitor_type,
-    )
-    .ok_or_else(|| "This monitor has no registered capability".to_string())?;
+    let capability =
+        crate::capabilities::capability_for(monitor.monitor.provider, monitor.monitor.monitor_type)
+            .ok_or_else(|| "This monitor has no registered capability".to_string())?;
     ensure_connection_compatible(&connection.connection, capability.id)?;
     state.db.switch_monitor_connection(
         &input.monitor_id,
@@ -412,8 +410,9 @@ pub async fn create_monitor(
                     "The selected OAuth connection is not compatible with this monitor".into(),
                 );
             }
-            let capability = crate::capabilities::capability_for(input.provider, input.monitor_type)
-                .ok_or_else(|| "This monitor has no registered capability".to_string())?;
+            let capability =
+                crate::capabilities::capability_for(input.provider, input.monitor_type)
+                    .ok_or_else(|| "This monitor has no registered capability".to_string())?;
             ensure_connection_compatible(&connection.connection, capability.id)?;
             (
                 connection_id,

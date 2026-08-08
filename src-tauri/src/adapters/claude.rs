@@ -45,46 +45,52 @@ impl ProviderAdapter for ClaudeUsageAdapter {
         )
         .await?;
         let payload = json(response, "Claude Code").await?;
-        let candidates = [
-            ("five_hour", "5-hour limit"),
-            ("seven_day", "Weekly limit"),
-            ("seven_day_sonnet", "Weekly Sonnet limit"),
-            ("seven_day_opus", "Weekly Opus limit"),
-        ];
-        let mut windows = Vec::new();
-        for (key, label) in candidates {
-            if let Some(data) = payload.get(key).filter(|value| value.is_object()) {
-                if let Some(window) = parse_window(data, label, windows.len()) {
-                    windows.push(window);
-                }
+        parse_snapshot(&payload)
+    }
+}
+
+/// Parse the Claude Code OAuth usage payload into a snapshot. Kept pure (no
+/// network) so it can be exercised against sanitized fixtures.
+fn parse_snapshot(payload: &Value) -> Result<AdapterSnapshot, AdapterError> {
+    let candidates = [
+        ("five_hour", "5-hour limit"),
+        ("seven_day", "Weekly limit"),
+        ("seven_day_sonnet", "Weekly Sonnet limit"),
+        ("seven_day_opus", "Weekly Opus limit"),
+    ];
+    let mut windows = Vec::new();
+    for (key, label) in candidates {
+        if let Some(data) = payload.get(key).filter(|value| value.is_object()) {
+            if let Some(window) = parse_window(data, label, windows.len()) {
+                windows.push(window);
             }
         }
-        if windows.is_empty() {
-            return Err(AdapterError {
-                kind: AdapterErrorKind::InvalidData,
-                message: "Claude Code returned no readable usage windows".into(),
-                retry_after_seconds: None,
-            });
-        }
-
-        Ok(AdapterSnapshot {
-            provider_identity: string_at(&payload, &["/email", "/account/email"]),
-            plan_tier: string_at(
-                &payload,
-                &["/subscription_type", "/subscriptionType", "/plan", "/tier"],
-            ),
-            billing_mode: None,
-            currency: None,
-            balance: None,
-            cycle_spend: None,
-            budget: None,
-            usage_windows: windows,
-            source_kind: SourceKind::Internal,
-            source_label: "Claude Code OAuth usage endpoint".into(),
-            reset_credit_count: None,
-            reset_credit_expiries: None,
-        })
     }
+    if windows.is_empty() {
+        return Err(AdapterError {
+            kind: AdapterErrorKind::InvalidData,
+            message: "Claude Code returned no readable usage windows".into(),
+            retry_after_seconds: None,
+        });
+    }
+
+    Ok(AdapterSnapshot {
+        provider_identity: string_at(payload, &["/email", "/account/email"]),
+        plan_tier: string_at(
+            payload,
+            &["/subscription_type", "/subscriptionType", "/plan", "/tier"],
+        ),
+        billing_mode: None,
+        currency: None,
+        balance: None,
+        cycle_spend: None,
+        budget: None,
+        usage_windows: windows,
+        source_kind: SourceKind::Internal,
+        source_label: "Claude Code OAuth usage endpoint".into(),
+        reset_credit_count: None,
+        reset_credit_expiries: None,
+    })
 }
 
 fn parse_window(data: &Value, fallback: &str, index: usize) -> Option<UsageWindow> {
@@ -98,6 +104,7 @@ fn parse_window(data: &Value, fallback: &str, index: usize) -> Option<UsageWindo
         .or_else(|| data.get("reset_at"))
         .or_else(|| data.get("resetAt"))
         .and_then(Value::as_str)
+        .filter(|text| chrono::DateTime::parse_from_rfc3339(text).is_ok())
         .map(str::to_owned);
     let label = data
         .get("name")
@@ -117,4 +124,76 @@ fn parse_window(data: &Value, fallback: &str, index: usize) -> Option<UsageWindo
         reset_at,
         estimated_reset: Some(false),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_full_usage_payload_with_multiple_windows() {
+        let payload = json!({
+            "email": "user@example.com",
+            "subscription_type": "claude_pro",
+            "five_hour": {"utilization": 40.0, "resets_at": "2026-08-08T15:00:00Z"},
+            "seven_day": {"utilization": 12.5, "resets_at": "2026-08-15T00:00:00Z"},
+            "seven_day_sonnet": {"utilization": 0.0, "resets_at": "2026-08-15T00:00:00Z"},
+        });
+        let snapshot = parse_snapshot(&payload).unwrap();
+        assert_eq!(
+            snapshot.provider_identity.as_deref(),
+            Some("user@example.com")
+        );
+        assert_eq!(snapshot.plan_tier.as_deref(), Some("claude_pro"));
+        assert_eq!(snapshot.usage_windows.len(), 3);
+        let five = &snapshot.usage_windows[0];
+        assert_eq!(five.label, "5-hour limit");
+        assert_eq!(five.used_percent, Some(40.0));
+        assert_eq!(five.remaining_percent, Some(60.0));
+        assert_eq!(five.reset_at.as_deref(), Some("2026-08-08T15:00:00Z"));
+    }
+
+    #[test]
+    fn window_without_utilization_is_skipped_not_zeroed() {
+        // A window object missing utilization yields no UsageWindow at all; if
+        // every window is missing it, the whole snapshot is an InvalidData error
+        // rather than a fabricated 0%.
+        let payload = json!({
+            "five_hour": {"resets_at": "2026-08-08T15:00:00Z"},
+        });
+        let err = parse_snapshot(&payload).unwrap_err();
+        assert_eq!(err.kind, AdapterErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn invalid_reset_time_is_dropped_not_fatal() {
+        let payload = json!({
+            "five_hour": {"utilization": 25.0, "resets_at": "not-a-date"},
+        });
+        let snapshot = parse_snapshot(&payload).unwrap();
+        let window = &snapshot.usage_windows[0];
+        assert_eq!(window.used_percent, Some(25.0));
+        assert_eq!(window.reset_at, None);
+    }
+
+    #[test]
+    fn non_object_windows_are_ignored() {
+        let payload = json!({
+            "five_hour": "unavailable",
+            "seven_day": {"used_percent": 55.0},
+        });
+        let snapshot = parse_snapshot(&payload).unwrap();
+        assert_eq!(snapshot.usage_windows.len(), 1);
+        assert_eq!(snapshot.usage_windows[0].label, "Weekly limit");
+        assert_eq!(snapshot.usage_windows[0].used_percent, Some(55.0));
+    }
+
+    #[test]
+    fn utilization_is_clamped_into_a_valid_percent() {
+        let payload = json!({"five_hour": {"utilization": 140.0}});
+        let snapshot = parse_snapshot(&payload).unwrap();
+        assert_eq!(snapshot.usage_windows[0].used_percent, Some(100.0));
+        assert_eq!(snapshot.usage_windows[0].remaining_percent, Some(0.0));
+    }
 }

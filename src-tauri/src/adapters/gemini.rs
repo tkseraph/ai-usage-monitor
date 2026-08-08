@@ -298,7 +298,10 @@ mod tests {
             concat!("client", "_secret"),
         ];
         for needle in forbidden {
-            assert!(!source.contains(needle), "forbidden OAuth artifact present: {needle}");
+            assert!(
+                !source.contains(needle),
+                "forbidden OAuth artifact present: {needle}"
+            );
         }
     }
 }
