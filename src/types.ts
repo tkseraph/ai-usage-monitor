@@ -150,6 +150,7 @@ export interface Monitor {
   accountName: string;
   providerIdentity?: string;
   monitorType: MonitorType;
+  capabilityId?: string;
   planTier?: string;
   billingMode?: BillingMode;
   currency?: string;
@@ -214,6 +215,7 @@ export interface AppSettings {
   language: 'system' | 'zh-CN' | 'en';
   launchAtLogin: boolean;
   notificationsEnabled: boolean;
+  updateChecksEnabled: boolean;
   diagnosticsEnabled: boolean;
   appLockEnabled: boolean;
 }

@@ -459,6 +459,7 @@ pub struct AppSettings {
     pub language: String,
     pub launch_at_login: bool,
     pub notifications_enabled: bool,
+    pub update_checks_enabled: bool,
     pub diagnostics_enabled: bool,
     pub app_lock_enabled: bool,
 }
@@ -473,6 +474,7 @@ impl Default for AppSettings {
             language: "system".into(),
             launch_at_login: false,
             notifications_enabled: true,
+            update_checks_enabled: true,
             diagnostics_enabled: false,
             app_lock_enabled: false,
         }
@@ -729,6 +731,7 @@ mod tests {
         .unwrap();
 
         assert!(settings.notifications_enabled);
+        assert!(settings.update_checks_enabled);
         assert!(!settings.auto_refresh_enabled);
         assert_eq!(settings.refresh_interval_minutes, 60);
     }

@@ -7,6 +7,7 @@ import { backend } from '../lib/backend';
 import { useI18n } from '../lib/i18n';
 import type {
   AuthorizationConnection,
+  Capability,
   CredentialCandidate,
   Monitor,
   OAuthCapability,
@@ -22,37 +23,59 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
   onReauthorized: () => void;
 }) {
   const { t, locale } = useI18n();
-  const [credentialMode, setCredentialMode] = useState<CredentialMode>('detected');
+  const alibabaBssRequired = monitor.provider === 'alibaba' && monitor.monitorType === 'api';
+  const [credentialMode, setCredentialMode] = useState<CredentialMode>(alibabaBssRequired ? 'manual' : 'detected');
   const [candidates, setCandidates] = useState<CredentialCandidate[]>([]);
   const [selectedCandidate, setSelectedCandidate] = useState('');
   const [detecting, setDetecting] = useState(true);
   const [credentialKind, setCredentialKind] = useState(
-    monitor.provider === 'openai' && monitor.monitorType === 'api' ? 'admin_api_key' : 'api_key',
+    monitor.provider === 'openai' && monitor.monitorType === 'api'
+      ? 'admin_api_key'
+      : alibabaBssRequired
+        ? 'access_key_pair'
+        : 'api_key',
   );
   const [manualValue, setManualValue] = useState('');
+  const [accessKeyId, setAccessKeyId] = useState('');
+  const [accessKeySecret, setAccessKeySecret] = useState('');
+  const [alibabaRegion, setAlibabaRegion] = useState('cn-hangzhou');
   const [oauthCapabilities, setOauthCapabilities] = useState<OAuthCapability[]>([]);
+  const [allCapabilities, setAllCapabilities] = useState<Capability[]>([]);
   const [switchConnectionId, setSwitchConnectionId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const definition = PROVIDER_MAP[monitor.provider];
   const openAiAdminRequired = monitor.provider === 'openai' && monitor.monitorType === 'api';
   const currentConnection = connections.find((connection) => connection.id === monitor.connectionId);
+  const capability = allCapabilities.find((item) => monitor.capabilityId
+    ? item.id === monitor.capabilityId
+    : item.provider === monitor.provider && item.monitorType === monitor.monitorType);
   const alternativeConnections = connections.filter((connection) => (
     connection.provider === monitor.provider
     && connection.status === 'active'
     && connection.id !== monitor.connectionId
+    && connection.scopeId !== undefined
+    && capability?.acceptedScopes.includes(connection.scopeId)
     && (connection.method !== 'oauth_cli' || oauthCapabilities.length > 0)
   ));
 
   const visibleCandidates = useMemo(() => credentialMode === 'oauth_cli'
     ? candidates.filter((candidate) => candidate.oauthEligible)
     : candidates, [candidates, credentialMode]);
-  const manualCredentialValid = manualValue.trim().length >= 6
-    && (!openAiAdminRequired || manualValue.trim().startsWith('sk-admin-'));
+  const manualCredentialValid = alibabaBssRequired
+    ? accessKeyId.trim().length >= 6 && accessKeySecret.trim().length >= 12
+    : manualValue.trim().length >= 6
+      && (!openAiAdminRequired || manualValue.trim().startsWith('sk-admin-'));
 
   useEffect(() => {
-    void backend.oauthCapabilities(monitor.provider, monitor.monitorType)
-      .then(setOauthCapabilities)
+    void Promise.all([
+      backend.oauthCapabilities(monitor.provider, monitor.monitorType),
+      backend.listCapabilities(),
+    ])
+      .then(([oauthItems, capabilityItems]) => {
+        setOauthCapabilities(oauthItems);
+        setAllCapabilities(capabilityItems);
+      })
       .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
   }, [monitor.monitorType, monitor.provider]);
 
@@ -104,12 +127,18 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
       id: monitor.id,
       credentialMode,
       credentialKind: credentialMode === 'manual' ? credentialKind : selected?.kind ?? 'cli',
-      credentialValue: credentialMode === 'manual' ? manualValue : undefined,
+      credentialValue: credentialMode === 'manual'
+        ? alibabaBssRequired
+          ? JSON.stringify({ accessKeyId: accessKeyId.trim(), accessKeySecret, region: alibabaRegion })
+          : manualValue
+        : undefined,
       credentialPath: credentialMode !== 'manual' ? selected?.path : undefined,
     };
     try {
       await backend.reauthorizeMonitor(input);
       setManualValue('');
+      setAccessKeyId('');
+      setAccessKeySecret('');
       onReauthorized();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -158,7 +187,7 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
           )}
 
           <div className={`credential-mode-tabs${oauthCapabilities.length > 0 ? ' credential-mode-tabs--three' : ''}`}>
-            <button className={credentialMode === 'detected' ? 'is-active' : ''} onClick={() => chooseMode('detected')}><Search size={16} />{t('detectLocal')}</button>
+            <button className={credentialMode === 'detected' ? 'is-active' : ''} disabled={alibabaBssRequired} onClick={() => chooseMode('detected')}><Search size={16} />{t('detectLocal')}</button>
             <button className={credentialMode === 'manual' ? 'is-active' : ''} onClick={() => chooseMode('manual')}><KeyRound size={16} />{t('manualInput')}</button>
             {oauthCapabilities.length > 0 && <button className={credentialMode === 'oauth_cli' ? 'is-active' : ''} onClick={() => chooseMode('oauth_cli')}><LogIn size={16} />OAuth</button>}
           </div>
@@ -185,11 +214,21 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
                 ? locale === 'zh-CN'
                   ? 'OpenAI 组织成本接口只接受组织所有者创建的 Admin API Key（sk-admin-…）。普通项目 Key（sk-proj-…）无法查询组织成本。'
                   : 'The OpenAI organization costs API requires an Admin API key (sk-admin-…) created by an organization owner. Project keys (sk-proj-…) cannot read organization costs.'
-                : t('manualHint')}</p>
-              <label><span>{locale === 'zh-CN' ? '凭证类型' : 'Credential type'}</span><select value={credentialKind} onChange={(event) => setCredentialKind(event.target.value)}>{openAiAdminRequired
-                ? <option value="admin_api_key">OpenAI Admin API Key (sk-admin-…)</option>
-                : <><option value="api_key">API Key</option><option value="access_token">Access Token</option><option value="session">Session Token</option></>}</select></label>
-              <label><span>{t('credentialValue')}</span><input type="password" autoComplete="off" value={manualValue} onChange={(event) => setManualValue(event.target.value)} placeholder={openAiAdminRequired ? 'sk-admin-…' : '••••••••••••••••'} /></label>
+                : alibabaBssRequired
+                  ? locale === 'zh-CN'
+                    ? '请使用仅授予只读账单权限的 RAM AccessKey。DashScope API Key 不能读取阿里云账户余额。'
+                    : 'Use a RAM AccessKey restricted to read-only billing access. A DashScope API key cannot read Alibaba Cloud account balance.'
+                  : t('manualHint')}</p>
+              {alibabaBssRequired ? <>
+                <label><span>AccessKey ID</span><input type="password" autoComplete="off" value={accessKeyId} onChange={(event) => setAccessKeyId(event.target.value)} placeholder="LTAI…" /></label>
+                <label><span>AccessKey Secret</span><input type="password" autoComplete="off" value={accessKeySecret} onChange={(event) => setAccessKeySecret(event.target.value)} placeholder="••••••••••••••••" /></label>
+                <label><span>{locale === 'zh-CN' ? '账户区域' : 'Account region'}</span><select value={alibabaRegion} onChange={(event) => setAlibabaRegion(event.target.value)}><option value="cn-hangzhou">{locale === 'zh-CN' ? '中国站' : 'Alibaba Cloud China'}</option><option value="ap-southeast-1">{locale === 'zh-CN' ? '国际站' : 'Alibaba Cloud International'}</option></select></label>
+              </> : <>
+                <label><span>{locale === 'zh-CN' ? '凭证类型' : 'Credential type'}</span><select value={credentialKind} onChange={(event) => setCredentialKind(event.target.value)}>{openAiAdminRequired
+                  ? <option value="admin_api_key">OpenAI Admin API Key (sk-admin-…)</option>
+                  : <><option value="api_key">API Key</option><option value="access_token">Access Token</option><option value="session">Session Token</option></>}</select></label>
+                <label><span>{t('credentialValue')}</span><input type="password" autoComplete="off" value={manualValue} onChange={(event) => setManualValue(event.target.value)} placeholder={openAiAdminRequired ? 'sk-admin-…' : '••••••••••••••••'} /></label>
+              </>}
               {openAiAdminRequired && manualValue.trim().length > 0 && !manualCredentialValid && <div className="form-error">{locale === 'zh-CN' ? '这不是 OpenAI Admin API Key。组织成本监控不能使用 sk-proj-… 项目 Key。' : 'This is not an OpenAI Admin API key. Organization cost monitoring cannot use an sk-proj-… project key.'}</div>}
             </div>
           )}

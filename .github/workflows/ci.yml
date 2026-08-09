@@ -4,14 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   frontend:
-    name: Frontend (lint, typecheck, test, build)
+    name: Frontend (typecheck, test, build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,6 +27,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Check application version consistency
+        run: npm run check:versions
 
       - name: Typecheck and build
         run: npm run build
@@ -70,14 +77,18 @@ jobs:
         working-directory: src-tauri
         run: cargo test --lib
 
-  build:
-    name: Bundle (${{ matrix.os }})
+  bundle:
+    name: Unsigned bundle (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     needs: [frontend, rust]
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include:
+          - os: macos-latest
+            artifact: macos-bundle
+          - os: windows-latest
+            artifact: windows-bundle
     steps:
       - uses: actions/checkout@v4
 
@@ -97,22 +108,13 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build the app bundle
+      - name: Build unsigned app bundle
         uses: tauri-apps/tauri-action@v0
-        env:
-          # Real signing secrets are supplied by repository secrets in CI. They
-          # are never committed. Locally these are empty and the build is unsigned.
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Upload bundle for installation testing
+        uses: actions/upload-artifact@v4
         with:
-          tagName: app-v__VERSION__
-          releaseName: 'AI Usage Monitor v__VERSION__'
-          releaseBody: 'See the assets below'
-          releaseDraft: true
-          prerelease: false
+          name: ${{ matrix.artifact }}
+          path: src-tauri/target/release/bundle/**
+          if-no-files-found: error
+          retention-days: 14

@@ -1,3 +1,4 @@
+mod alibaba_billing;
 mod anthropic_billing;
 mod claude;
 mod codex;
@@ -85,6 +86,7 @@ impl AdapterRegistry {
             .build()
             .map_err(|_| "Could not initialize the provider HTTP client".to_string())?;
         let adapters: Vec<Box<dyn ProviderAdapter>> = vec![
+            Box::new(alibaba_billing::AlibabaBalanceAdapter::new(client.clone())),
             Box::new(deepseek::DeepSeekBalanceAdapter::new(client.clone())),
             Box::new(moonshot::MoonshotBalanceAdapter::new(client.clone())),
             Box::new(kimi::KimiCodingAdapter::new(client.clone())),

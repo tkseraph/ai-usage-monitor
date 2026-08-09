@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
 use crate::{
@@ -86,84 +86,95 @@ impl ProviderAdapter for GeminiCodeAssistAdapter {
         )
         .await?;
         let quota = response_json(quota_response, "Gemini Code Assist").await?;
-        let buckets = quota
-            .get("buckets")
-            .and_then(Value::as_array)
-            .ok_or_else(|| AdapterError {
-                kind: AdapterErrorKind::InvalidData,
-                message: "Gemini Code Assist returned no quota buckets".into(),
-                retry_after_seconds: None,
-            })?;
-        let mut windows = Vec::new();
-        for (index, bucket) in buckets.iter().enumerate() {
-            let fraction = bucket.get("remainingFraction").and_then(number);
-            let remaining = bucket.get("remainingAmount").and_then(number);
-            if fraction.is_none() && remaining.is_none() {
-                continue;
-            }
-            let remaining_percent = fraction.map(|value| safe_percent(value * 100.0));
-            let total = match (remaining, fraction) {
-                (Some(remaining), Some(fraction)) if fraction > 0.0 => Some(remaining / fraction),
-                _ => None,
-            };
-            let used = match (total, remaining) {
-                (Some(total), Some(remaining)) => Some((total - remaining).max(0.0)),
-                _ => None,
-            };
-            let model = bucket.get("modelId").and_then(Value::as_str);
-            let token_type = bucket.get("tokenType").and_then(Value::as_str);
-            let label = match (model, token_type) {
-                (Some(model), Some(token_type)) => format!("{model} · {token_type}"),
-                (Some(model), None) => model.to_string(),
-                (None, Some(token_type)) => token_type.to_string(),
-                (None, None) => format!("Quota #{}", index + 1),
-            };
-            windows.push(UsageWindow {
-                id: format!("gemini-bucket-{index}"),
-                label,
-                remaining_percent,
-                used_percent: remaining_percent.map(|value| 100.0 - value),
-                remaining,
-                used,
-                total,
-                unit: token_type.map(str::to_owned),
-                reset_at: bucket
-                    .get("resetTime")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                estimated_reset: Some(false),
-            });
-        }
-        if windows.is_empty() {
-            return Err(AdapterError {
-                kind: AdapterErrorKind::InvalidData,
-                message: "Gemini Code Assist returned no readable quota values".into(),
-                retry_after_seconds: None,
-            });
-        }
-        let tier = load
-            .pointer("/paidTier/name")
-            .or_else(|| load.pointer("/currentTier/name"))
-            .or_else(|| load.pointer("/paidTier/id"))
-            .or_else(|| load.pointer("/currentTier/id"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-
-        Ok(AdapterSnapshot {
-            provider_identity: Some(project),
-            plan_tier: tier,
-            billing_mode: None,
-            currency: None,
-            balance: None,
-            cycle_spend: None,
-            budget: None,
-            usage_windows: windows,
-            source_kind: SourceKind::Internal,
-            source_label: "Gemini CLI · Code Assist internal quota".into(),
-            reset_credit_count: None,
-            reset_credit_expiries: None,
-        })
+        parse_snapshot(&load, &quota, project)
     }
+}
+
+/// Parse the official Gemini CLI loadCodeAssist + retrieveUserQuota contract.
+/// Kept pure so sanitized fixtures can guard the read-only adapter shape.
+fn parse_snapshot(
+    load: &Value,
+    quota: &Value,
+    project: String,
+) -> Result<AdapterSnapshot, AdapterError> {
+    let buckets = quota
+        .get("buckets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AdapterError {
+            kind: AdapterErrorKind::InvalidData,
+            message: "Gemini Code Assist returned no quota buckets".into(),
+            retry_after_seconds: None,
+        })?;
+    let mut windows = Vec::new();
+    for (index, bucket) in buckets.iter().enumerate() {
+        let fraction = bucket.get("remainingFraction").and_then(number);
+        let remaining = bucket.get("remainingAmount").and_then(number);
+        if fraction.is_none() && remaining.is_none() {
+            continue;
+        }
+        let remaining_percent = fraction.map(|value| safe_percent(value * 100.0));
+        let total = match (remaining, fraction) {
+            (Some(remaining), Some(fraction)) if fraction > 0.0 => Some(remaining / fraction),
+            _ => None,
+        };
+        let used = match (total, remaining) {
+            (Some(total), Some(remaining)) => Some((total - remaining).max(0.0)),
+            _ => None,
+        };
+        let model = bucket.get("modelId").and_then(Value::as_str);
+        let token_type = bucket.get("tokenType").and_then(Value::as_str);
+        let label = match (model, token_type) {
+            (Some(model), Some(token_type)) => format!("{model} · {token_type}"),
+            (Some(model), None) => model.to_string(),
+            (None, Some(token_type)) => token_type.to_string(),
+            (None, None) => format!("Quota #{}", index + 1),
+        };
+        windows.push(UsageWindow {
+            id: format!("gemini-bucket-{index}"),
+            label,
+            remaining_percent,
+            used_percent: remaining_percent.map(|value| 100.0 - value),
+            remaining,
+            used,
+            total,
+            unit: token_type.map(str::to_owned),
+            reset_at: bucket
+                .get("resetTime")
+                .and_then(Value::as_str)
+                .filter(|value| DateTime::parse_from_rfc3339(value).is_ok())
+                .map(str::to_owned),
+            estimated_reset: Some(false),
+        });
+    }
+    if windows.is_empty() {
+        return Err(AdapterError {
+            kind: AdapterErrorKind::InvalidData,
+            message: "Gemini Code Assist returned no readable quota values".into(),
+            retry_after_seconds: None,
+        });
+    }
+    let tier = load
+        .pointer("/paidTier/name")
+        .or_else(|| load.pointer("/currentTier/name"))
+        .or_else(|| load.pointer("/paidTier/id"))
+        .or_else(|| load.pointer("/currentTier/id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    Ok(AdapterSnapshot {
+        provider_identity: Some(project),
+        plan_tier: tier,
+        billing_mode: None,
+        currency: None,
+        balance: None,
+        cycle_spend: None,
+        budget: None,
+        usage_windows: windows,
+        source_kind: SourceKind::Internal,
+        source_label: "Gemini CLI · Code Assist internal quota".into(),
+        reset_credit_count: None,
+        reset_credit_expiries: None,
+    })
 }
 
 impl GeminiCodeAssistAdapter {
@@ -282,6 +293,53 @@ mod tests {
     async fn empty_secret_is_auth_error() {
         let err = adapter().resolve_access_token("   ").await.unwrap_err();
         assert_eq!(err.kind, AdapterErrorKind::AuthRequired);
+    }
+
+    #[test]
+    fn parses_current_official_cli_quota_contract() {
+        let snapshot = parse_snapshot(
+            &json!({"paidTier": {"name": "Google AI Pro"}}),
+            &json!({"buckets": [
+                {
+                    "modelId": "gemini-2.5-pro",
+                    "tokenType": "requests",
+                    "remainingFraction": 0.65,
+                    "remainingAmount": "65",
+                    "resetTime": "2026-08-10T00:00:00Z"
+                }
+            ]}),
+            "project-1".into(),
+        )
+        .unwrap();
+        assert_eq!(snapshot.provider_identity.as_deref(), Some("project-1"));
+        assert_eq!(snapshot.plan_tier.as_deref(), Some("Google AI Pro"));
+        let window = &snapshot.usage_windows[0];
+        assert_eq!(window.remaining_percent, Some(65.0));
+        assert_eq!(window.used_percent, Some(35.0));
+        assert_eq!(window.total, Some(100.0));
+    }
+
+    #[test]
+    fn invalid_reset_time_is_dropped_without_losing_quota() {
+        let snapshot = parse_snapshot(
+            &json!({"currentTier": {"id": "standard-tier"}}),
+            &json!({"buckets": [{"modelId": "gemini", "remainingFraction": 0.2, "resetTime": "bad"}]}),
+            "project-1".into(),
+        )
+        .unwrap();
+        assert_eq!(snapshot.usage_windows[0].remaining_percent, Some(20.0));
+        assert_eq!(snapshot.usage_windows[0].reset_at, None);
+    }
+
+    #[test]
+    fn unreadable_quota_is_invalid_not_zero() {
+        let error = parse_snapshot(
+            &json!({}),
+            &json!({"buckets": [{"modelId": "gemini"}]}),
+            "project-1".into(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, AdapterErrorKind::InvalidData);
     }
 
     #[test]

@@ -36,11 +36,15 @@ export const isTauriRuntime = () => '__TAURI_INTERNALS__' in window;
 const DEMO_CAPABILITIES: Capability[] = [
   { id: 'openai.codex.usage', provider: 'openai', monitorType: 'coding', products: ['Codex'], status: 'verified', acceptedScopes: ['openai.codex.oauth'], sourceLabel: 'Codex CLI / CLIProxyAPI OAuth' },
   { id: 'openai.organization.costs', provider: 'openai', monitorType: 'api', products: ['OpenAI API'], status: 'verified', acceptedScopes: ['openai.admin_api_key'], sourceLabel: 'OpenAI organization costs (Admin API key)' },
+  { id: 'alibaba.qwen.coding_usage', provider: 'alibaba', monitorType: 'coding', products: ['Qwen Code'], status: 'disabled', acceptedScopes: ['alibaba.qwen.oauth'], sourceLabel: 'Qwen Code quota source unavailable' },
+  { id: 'alibaba.bss.account_balance', provider: 'alibaba', monitorType: 'api', products: ['Alibaba Cloud account balance', 'Model Studio / DashScope'], status: 'verified', acceptedScopes: ['alibaba.bss.access_key'], sourceLabel: 'Alibaba Cloud BSS QueryAccountBalance API' },
   { id: 'zhipu.glm.coding_usage', provider: 'zhipu', monitorType: 'coding', products: ['GLM Coding Plan'], status: 'verified', acceptedScopes: ['zhipu.glm.api_key'], sourceLabel: 'GLM Coding Plan' },
+  { id: 'zhipu.api.balance', provider: 'zhipu', monitorType: 'api', products: ['BigModel API'], status: 'disabled', acceptedScopes: ['zhipu.glm.api_key'], sourceLabel: 'Zhipu account balance contract pending verification' },
   { id: 'moonshot.kimi.coding_usage', provider: 'moonshot', monitorType: 'coding', products: ['Kimi Coding'], status: 'verified', acceptedScopes: ['moonshot.kimi.access_token'], sourceLabel: 'Kimi Coding' },
   { id: 'moonshot.api.balance', provider: 'moonshot', monitorType: 'api', products: ['Moonshot API'], status: 'verified', acceptedScopes: ['moonshot.api_key'], sourceLabel: 'Moonshot API balance' },
   { id: 'deepseek.api.balance', provider: 'deepseek', monitorType: 'api', products: ['DeepSeek API'], status: 'verified', acceptedScopes: ['deepseek.api_key'], sourceLabel: 'DeepSeek API balance' },
-  { id: 'google.gemini.code_assist', provider: 'google', monitorType: 'coding', products: ['Gemini CLI', 'Gemini Code Assist'], status: 'disabled', acceptedScopes: ['google.gemini.oauth'], sourceLabel: 'Gemini Code Assist internal quota' },
+  { id: 'google.gemini.code_assist', provider: 'google', monitorType: 'coding', products: ['Gemini CLI', 'Gemini Code Assist'], status: 'verified', acceptedScopes: ['google.gemini.oauth'], sourceLabel: 'Gemini Code Assist internal quota' },
+  { id: 'google.gemini.api_quota', provider: 'google', monitorType: 'api', products: ['Gemini API'], status: 'disabled', acceptedScopes: ['google.gemini.api_key'], sourceLabel: 'Gemini API quota authorization pending' },
   { id: 'anthropic.claude.usage', provider: 'anthropic', monitorType: 'coding', products: ['Claude Code'], status: 'verified', acceptedScopes: ['anthropic.claude.oauth'], sourceLabel: 'Claude Code usage' },
   { id: 'anthropic.organization.costs', provider: 'anthropic', monitorType: 'api', products: ['Anthropic API'], status: 'verified', acceptedScopes: ['anthropic.admin_api_key'], sourceLabel: 'Anthropic organization costs (Admin API key)' },
 ];

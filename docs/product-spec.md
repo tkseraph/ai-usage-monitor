@@ -189,7 +189,7 @@ SQLite stores non-secret configuration, Authorization Connection metadata, Monit
 
 Backup schema 3 exports non-secret Connection structure, shared Monitor-to-Connection relationships, account/monitor settings, alert settings, and history. It never includes credential values, credential paths, secure-store keys, OAuth authorization codes, state, PKCE verifiers, device/user codes, access or refresh tokens, scopes that may identify a user, raw OAuth errors, retry metadata, or Provider request/response bodies. Versions 1 and 2 remain importable. Import remaps Connection IDs, preserves compatible shared relationships from version 3, and marks every imported Connection as requiring reauthorization.
 
-Optional application locking is off by default and uses Touch ID, Windows Hello, or operating-system authentication. When locked, the window hides sensitive content while tray refresh may continue.
+Optional application locking with Touch ID, Windows Hello, or operating-system authentication is deferred until a later release. The first release does not expose a disabled or misleading lock control. When implemented, a locked window will hide sensitive content while tray refresh may continue.
 
 Telemetry and crash reporting are off by default. Users may explicitly enable minimal anonymous diagnostics or manually export a previewable, redacted diagnostic bundle. Diagnostics exclude account names, email addresses, balances, usage values, credentials, cookies, provider request/response bodies, prompts, and model responses.
 
@@ -222,5 +222,5 @@ The first releasable version must demonstrate:
 - Dynamic Usage Windows and truthful prepaid/postpaid/free-tier API presentation.
 - Stale-data behavior, backoff, and typed failure states.
 - Local history, configurable retention, CSV export, and local notifications.
-- Archive/permanent-delete lifecycle, credential-safe backup, theme/language settings, tray operation, optional login launch, and opt-in diagnostics.
+- Archive/permanent-delete lifecycle, credential-safe backup, theme/language settings, tray operation, optional login launch, and opt-in diagnostics. Application locking is explicitly deferred and is not exposed as a non-functional control.
 - Signed update and installer paths suitable for production distribution.

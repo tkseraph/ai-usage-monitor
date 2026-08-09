@@ -9,6 +9,8 @@ import { ReauthorizeModal } from './components/ReauthorizeModal';
 import { Switch } from './components/Primitives';
 import { DEFAULT_SETTINGS } from './data/demo';
 import { backend, isTauriRuntime } from './lib/backend';
+import { ensureNotificationPermission, notificationPermission, sendTestNotification, type LocalNotificationPermission } from './lib/notifications';
+import { checkForAppUpdate, currentAppVersion, installAvailableUpdate, type AppUpdateState } from './lib/updater';
 import { useI18n } from './lib/i18n';
 import { AccountsPage } from './pages/AccountsPage';
 import { MonitorPage } from './pages/MonitorPage';
@@ -48,6 +50,37 @@ export default function App() {
   const [deletingMonitor, setDeletingMonitor] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [toast, setToast] = useState('');
+  const [appVersion, setAppVersion] = useState('0.1.0');
+  const [updateState, setUpdateState] = useState<AppUpdateState>({ status: 'idle' });
+  const [notificationPermissionState, setNotificationPermissionState] = useState<LocalNotificationPermission>('unknown');
+
+  const checkUpdates = useCallback(async (manual = true) => {
+    setUpdateState((current) => ({ ...current, status: 'checking', message: undefined }));
+    const result = await checkForAppUpdate();
+    setUpdateState(result);
+    if (result.status === 'available') {
+      setToast(locale === 'zh-CN' ? `发现新版本 ${result.version}，请在设置中确认安装` : `Version ${result.version} is available; review it in Settings`);
+    } else if (manual && result.status === 'up_to_date') {
+      setToast(locale === 'zh-CN' ? '当前已是最新版本' : 'You are up to date');
+    } else if (manual && (result.status === 'error' || result.status === 'unavailable')) {
+      setToast(result.message ?? (locale === 'zh-CN' ? '无法检查更新' : 'Could not check for updates'));
+    }
+  }, [locale]);
+
+  const installUpdate = useCallback(async () => {
+    if (updateState.status !== 'available') return;
+    const confirmed = window.confirm(locale === 'zh-CN'
+      ? `下载并安装 AI 用量监控 ${updateState.version}？更新包会先验证数字签名，安装后需要重新启动应用。`
+      : `Download and install AI Usage Monitor ${updateState.version}? The package is signature-verified first, and the app must be restarted afterward.`);
+    if (!confirmed) return;
+    const result = await installAvailableUpdate(setUpdateState);
+    setUpdateState(result);
+    if (result.status === 'installed') {
+      setToast(locale === 'zh-CN' ? '签名更新已安装，请重新启动应用' : 'Signed update installed; restart the app to finish');
+    } else if (result.status === 'error') {
+      setToast(result.message ?? (locale === 'zh-CN' ? '更新安装失败' : 'Update installation failed'));
+    }
+  }, [locale, updateState]);
 
   const reload = useCallback(async () => {
     const [monitorData, connectionData, historyData] = await Promise.all([
@@ -61,17 +94,25 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    Promise.all([backend.listMonitors(true), backend.listConnections(), backend.listHistory(), backend.getSettings()])
-      .then(([monitorData, connectionData, historyData, appSettings]) => {
+    Promise.all([backend.listMonitors(true), backend.listConnections(), backend.listHistory(), backend.getSettings(), currentAppVersion(), notificationPermission()])
+      .then(([monitorData, connectionData, historyData, appSettings, version, permission]) => {
         setMonitors(monitorData);
         setConnections(connectionData);
         setHistory(historyData);
         setSettings(appSettings);
+        setAppVersion(version);
+        setNotificationPermissionState(permission);
         if (appSettings.language === 'zh-CN' || appSettings.language === 'en') setLocale(appSettings.language);
       })
       .catch((error) => setToast(String(error)))
       .finally(() => setLoading(false));
   }, [setLocale]);
+
+  useEffect(() => {
+    if (loading || !settings.updateChecksEnabled || !isTauriRuntime()) return;
+    const timer = window.setTimeout(() => { void checkUpdates(false); }, 45_000);
+    return () => window.clearTimeout(timer);
+  }, [checkUpdates, loading, settings.updateChecksEnabled]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -225,6 +266,34 @@ export default function App() {
     }
   };
 
+  const toggleNotifications = async (enabled: boolean) => {
+    if (!enabled) {
+      await saveSettings({ ...settings, notificationsEnabled: false });
+      return;
+    }
+    const permission = await ensureNotificationPermission();
+    setNotificationPermissionState(permission);
+    if (permission !== 'granted') {
+      await saveSettings({ ...settings, notificationsEnabled: false });
+      setToast(permission === 'denied'
+        ? (locale === 'zh-CN' ? '系统通知权限被拒绝，请在系统设置中允许后重试' : 'Notification permission was denied; enable it in system settings and try again')
+        : (locale === 'zh-CN' ? '当前环境无法使用系统通知' : 'System notifications are unavailable in this environment'));
+      return;
+    }
+    await saveSettings({ ...settings, notificationsEnabled: true });
+    setToast(locale === 'zh-CN' ? '本地通知已启用' : 'Local notifications enabled');
+  };
+
+  const testNotification = async () => {
+    try {
+      await sendTestNotification(locale);
+      setNotificationPermissionState('granted');
+      setToast(locale === 'zh-CN' ? '已发送测试通知' : 'Test notification sent');
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const saveSettings = async (next: AppSettings) => {
     setSettings(next);
     try {
@@ -341,7 +410,7 @@ export default function App() {
           {page === 'api' && <MonitorPage type="api" monitors={monitors} refreshingIds={refreshingIds} refreshAllPending={refreshAllType === 'api'} onRefresh={refreshOne} onRefreshAll={() => refreshAll('api')} onToggleAutoRefresh={toggleAuto} onArchive={(id) => archive(id, true)} onAddAccount={() => openAdd('api')} />}
           {page === 'history' && <Suspense fallback={<div className="page-loading"><span className="spinner" /></div>}><HistoryPage monitors={monitors} history={history} onClearHistory={clearHistory} /></Suspense>}
           {page === 'accounts' && <AccountsPage monitors={monitors} connections={connections} onAdd={() => openAdd()} onToggleAutoRefresh={toggleAuto} onArchive={archive} onDelete={requestDeleteMonitor} onDeleteConnection={deleteConnection} onReauthorize={setReauthorizingMonitor} onConfigureAlerts={setAlertRuleMonitor} />}
-          {page === 'settings' && <SettingsPage settings={settings} onChange={saveSettings} onExportBackup={exportBackup} onImportBackup={importBackup} onExportDiagnostics={exportDiagnostics} />}
+          {page === 'settings' && <SettingsPage settings={settings} notificationPermissionState={notificationPermissionState} updateState={updateState} appVersion={appVersion} onChange={saveSettings} onToggleNotifications={toggleNotifications} onTestNotification={testNotification} onCheckForUpdates={() => checkUpdates(true)} onInstallUpdate={installUpdate} onExportBackup={exportBackup} onImportBackup={importBackup} onExportDiagnostics={exportDiagnostics} />}
         </div>
       </main>
 

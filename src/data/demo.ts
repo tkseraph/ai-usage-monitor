@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   language: 'system',
   launchAtLogin: false,
   notificationsEnabled: true,
+  updateChecksEnabled: true,
   diagnosticsEnabled: false,
   appLockEnabled: false,
 };

@@ -565,8 +565,14 @@ pub async fn reauthorize_monitor(
 
     match input.credential_mode.as_str() {
         "manual" => {
-            if !["api_key", "admin_api_key", "access_token", "session"]
-                .contains(&input.credential_kind.as_str())
+            if ![
+                "api_key",
+                "admin_api_key",
+                "access_token",
+                "session",
+                "access_key_pair",
+            ]
+            .contains(&input.credential_kind.as_str())
             {
                 return Err("Unsupported manual credential type".into());
             }
@@ -1236,9 +1242,36 @@ fn ensure_connection_compatible(
 fn validate_manual_credential_for_monitor(
     provider: ProviderId,
     monitor_type: MonitorType,
-    _credential_kind: &str,
+    credential_kind: &str,
     secret: &str,
 ) -> Result<(), String> {
+    if credential_kind == "access_key_pair"
+        && !(provider == ProviderId::Alibaba && monitor_type == MonitorType::Api)
+    {
+        return Err("Alibaba Cloud AccessKey pairs cannot be used for this monitor".into());
+    }
+    if provider == ProviderId::Alibaba && monitor_type == MonitorType::Api {
+        if credential_kind != "access_key_pair" {
+            return Err(
+                "Alibaba Cloud account balance requires an AccessKey ID/Secret pair; a DashScope API key cannot read BSS balance"
+                    .into(),
+            );
+        }
+        let payload: serde_json::Value = serde_json::from_str(secret)
+            .map_err(|_| "Alibaba Cloud AccessKey credential must be valid JSON".to_string())?;
+        let id_ok = payload
+            .get("accessKeyId")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| value.trim().len() >= 6);
+        let secret_ok = payload
+            .get("accessKeySecret")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| value.trim().len() >= 12);
+        if id_ok && secret_ok {
+            return Ok(());
+        }
+        return Err("Alibaba Cloud AccessKey ID and Secret are both required".into());
+    }
     if provider != ProviderId::Openai || monitor_type != MonitorType::Api {
         return Ok(());
     }
@@ -1274,8 +1307,14 @@ fn validate_create_input(input: &CreateMonitorInput) -> Result<(), String> {
     }
     if input.connection_id.is_none()
         && input.credential_mode == "manual"
-        && !["api_key", "admin_api_key", "access_token", "session"]
-            .contains(&input.credential_kind.as_str())
+        && ![
+            "api_key",
+            "admin_api_key",
+            "access_token",
+            "session",
+            "access_key_pair",
+        ]
+        .contains(&input.credential_kind.as_str())
     {
         return Err("Unsupported manual credential type".into());
     }
@@ -1318,6 +1357,38 @@ mod tests {
             "sk-example",
         )
         .is_ok());
+    }
+
+    #[test]
+    fn alibaba_balance_requires_a_complete_access_key_pair() {
+        let valid = serde_json::json!({
+            "accessKeyId": "LTAIexample",
+            "accessKeySecret": "long-enough-secret",
+            "region": "cn-hangzhou"
+        })
+        .to_string();
+        assert!(validate_manual_credential_for_monitor(
+            ProviderId::Alibaba,
+            MonitorType::Api,
+            "access_key_pair",
+            &valid,
+        )
+        .is_ok());
+        assert!(validate_manual_credential_for_monitor(
+            ProviderId::Alibaba,
+            MonitorType::Api,
+            "api_key",
+            "dashscope-key",
+        )
+        .unwrap_err()
+        .contains("DashScope API key"));
+        assert!(validate_manual_credential_for_monitor(
+            ProviderId::Alibaba,
+            MonitorType::Api,
+            "access_key_pair",
+            r#"{"accessKeyId":"LTAIexample"}"#,
+        )
+        .is_err());
     }
 
     #[test]

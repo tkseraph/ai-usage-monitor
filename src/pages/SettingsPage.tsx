@@ -1,12 +1,21 @@
 import { useState } from 'react';
-import { Clock3, Database, Download, HardDrive, Languages, LockKeyhole, Palette, Play, Radar, ShieldCheck, Upload } from 'lucide-react';
+import { Clock3, Database, Download, DownloadCloud, HardDrive, Languages, Palette, Play, Radar, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
 import { Switch } from '../components/Primitives';
 import { useI18n } from '../lib/i18n';
+import type { LocalNotificationPermission } from '../lib/notifications';
+import type { AppUpdateState } from '../lib/updater';
 import type { AppSettings } from '../types';
 
-export function SettingsPage({ settings, onChange, onExportBackup, onImportBackup, onExportDiagnostics }: {
+export function SettingsPage({ settings, notificationPermissionState, updateState, appVersion, onChange, onToggleNotifications, onTestNotification, onCheckForUpdates, onInstallUpdate, onExportBackup, onImportBackup, onExportDiagnostics }: {
   settings: AppSettings;
+  notificationPermissionState: LocalNotificationPermission;
+  updateState: AppUpdateState;
+  appVersion: string;
   onChange: (settings: AppSettings) => void;
+  onToggleNotifications: (enabled: boolean) => Promise<void>;
+  onTestNotification: () => Promise<void>;
+  onCheckForUpdates: () => Promise<void>;
+  onInstallUpdate: () => Promise<void>;
   onExportBackup: () => Promise<void>;
   onImportBackup: () => Promise<void>;
   onExportDiagnostics: () => Promise<void>;
@@ -24,6 +33,23 @@ export function SettingsPage({ settings, onChange, onExportBackup, onImportBacku
       setBackupAction(null);
     }
   };
+
+  const updateBusy = updateState.status === 'checking' || updateState.status === 'downloading';
+  const updateProgress = updateState.totalBytes && updateState.downloadedBytes !== undefined
+    ? Math.min(100, Math.round((updateState.downloadedBytes / updateState.totalBytes) * 100))
+    : undefined;
+  const updateStatusText = (() => {
+    if (updateState.status === 'checking') return locale === 'zh-CN' ? '正在检查…' : 'Checking…';
+    if (updateState.status === 'available') return locale === 'zh-CN' ? `发现版本 ${updateState.version}` : `Version ${updateState.version} is available`;
+    if (updateState.status === 'up_to_date') return locale === 'zh-CN' ? '当前已是最新版本' : 'You are up to date';
+    if (updateState.status === 'downloading') return updateProgress === undefined
+      ? (locale === 'zh-CN' ? '正在下载并验证签名…' : 'Downloading and verifying signature…')
+      : (locale === 'zh-CN' ? `正在下载并验证签名 · ${updateProgress}%` : `Downloading and verifying signature · ${updateProgress}%`);
+    if (updateState.status === 'installed') return locale === 'zh-CN' ? '更新已安装，请重新启动应用' : 'Update installed; restart the app to finish';
+    if (updateState.status === 'unavailable') return locale === 'zh-CN' ? '浏览器演示模式不检查更新' : 'Update checks are unavailable in browser demo mode';
+    if (updateState.status === 'error') return updateState.message ?? (locale === 'zh-CN' ? '更新检查失败' : 'Update check failed');
+    return locale === 'zh-CN' ? `当前版本 ${appVersion}` : `Current version ${appVersion}`;
+  })();
 
   return (
     <div className="page settings-page">
@@ -71,8 +97,17 @@ export function SettingsPage({ settings, onChange, onExportBackup, onImportBacku
             </select>
           </label>
           <div className="setting-row">
-            <div><strong>{locale === 'zh-CN' ? '本地通知' : 'Local notifications'}</strong><span>{locale === 'zh-CN' ? '全局开关；默认 20% / 10% 与 3 次失败，可在账号页逐项配置' : 'Global switch; defaults to 20% / 10% and 3 failures, with per-monitor rules on the Accounts page'}</span></div>
-            <Switch checked={settings.notificationsEnabled} onChange={(value) => update('notificationsEnabled', value)} label={locale === 'zh-CN' ? '本地通知' : 'Local notifications'} />
+            <div><strong>{locale === 'zh-CN' ? '本地通知' : 'Local notifications'}</strong><span>{notificationPermissionState === 'granted'
+              ? (locale === 'zh-CN' ? '系统权限已允许；可在账号页逐项配置规则' : 'System permission granted; configure per-monitor rules on the Accounts page')
+              : notificationPermissionState === 'denied'
+                ? (locale === 'zh-CN' ? '系统权限已拒绝，请在系统设置中允许' : 'System permission denied; enable it in system settings')
+                : notificationPermissionState === 'unavailable'
+                  ? (locale === 'zh-CN' ? '当前环境不支持系统通知' : 'System notifications are unavailable in this environment')
+                  : (locale === 'zh-CN' ? '开启时会请求操作系统通知权限' : 'The operating system will request permission when enabled')}</span></div>
+            <div className="setting-actions">
+              {notificationPermissionState === 'granted' && <button className="button button--secondary button--small" onClick={() => void onTestNotification()}>{locale === 'zh-CN' ? '测试' : 'Test'}</button>}
+              <Switch checked={settings.notificationsEnabled && notificationPermissionState === 'granted'} onChange={(value) => void onToggleNotifications(value)} label={locale === 'zh-CN' ? '本地通知' : 'Local notifications'} />
+            </div>
           </div>
         </section>
 
@@ -93,14 +128,34 @@ export function SettingsPage({ settings, onChange, onExportBackup, onImportBacku
         </section>
 
         <section className="settings-section panel">
+          <header><span className="settings-icon"><DownloadCloud size={18} /></span><div><h2>{locale === 'zh-CN' ? '应用更新' : 'Application updates'}</h2><p>{locale === 'zh-CN' ? '只安装通过内置公钥验证的签名更新' : 'Only updates verified by the embedded public key can be installed'}</p></div></header>
+          <div className="setting-row">
+            <div><strong>{locale === 'zh-CN' ? '自动检查更新' : 'Automatically check for updates'}</strong><span>{locale === 'zh-CN' ? '启动后延迟检查；下载和安装始终需要你确认' : 'Checks after launch; download and installation always require your approval'}</span></div>
+            <Switch checked={settings.updateChecksEnabled} onChange={(value) => update('updateChecksEnabled', value)} label={locale === 'zh-CN' ? '自动检查更新' : 'Automatically check for updates'} />
+          </div>
+          <div className="setting-row setting-row--actions">
+            <div><strong>{updateStatusText}</strong><span>{locale === 'zh-CN' ? `当前版本 ${appVersion}` : `Current version ${appVersion}`}</span></div>
+            <div className="setting-actions">
+              <button className="button button--secondary button--small" disabled={updateBusy} onClick={() => void onCheckForUpdates()}>
+                {updateState.status === 'checking' ? <span className="spinner spinner--tiny" /> : <RefreshCw size={14} />}{locale === 'zh-CN' ? '检查更新' : 'Check for updates'}
+              </button>
+              {updateState.status === 'available' && (
+                <button className="button button--primary button--small" onClick={() => void onInstallUpdate()}>
+                  <DownloadCloud size={14} />{locale === 'zh-CN' ? '下载并安装' : 'Download & install'}
+                </button>
+              )}
+            </div>
+          </div>
+          {updateState.notes && updateState.status === 'available' && (
+            <div className="update-release-notes"><strong>{locale === 'zh-CN' ? '版本说明' : 'Release notes'}</strong><p>{updateState.notes}</p></div>
+          )}
+        </section>
+
+        <section className="settings-section panel">
           <header><span className="settings-icon"><ShieldCheck size={18} /></span><div><h2>{locale === 'zh-CN' ? '系统与隐私' : 'System & privacy'}</h2><p>{t('privacyNote')}</p></div></header>
           <div className="setting-row">
             <div><strong>{t('launchAtLogin')}</strong><span><Play size={13} /> {locale === 'zh-CN' ? '启动后可直接驻留托盘' : 'May start directly in the tray'}</span></div>
             <Switch checked={settings.launchAtLogin} onChange={(value) => update('launchAtLogin', value)} label={t('launchAtLogin')} />
-          </div>
-          <div className="setting-row">
-            <div><strong>{t('appLock')}</strong><span><LockKeyhole size={13} /> {locale === 'zh-CN' ? '当前版本尚未启用 Touch ID / Windows Hello' : 'Touch ID / Windows Hello is not enabled in this build'}</span></div>
-            <Switch checked={false} onChange={() => undefined} label={t('appLock')} disabled />
           </div>
           <div className="setting-row">
             <div><strong>{t('diagnostics')}</strong><span>{locale === 'zh-CN' ? '不发送遥测；可手动导出预览友好的脱敏 JSON' : 'No telemetry is sent; manually export a previewable redacted JSON bundle'}</span></div>

@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default desktop window capabilities",
   "windows": ["main"],
-  "permissions": ["core:default", "updater:default"]
+  "permissions": ["core:default", "notification:default", "updater:default"]
 }

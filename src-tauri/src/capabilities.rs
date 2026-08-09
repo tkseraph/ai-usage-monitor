@@ -41,11 +41,14 @@ impl CapabilityStatus {
 pub mod scope {
     pub const OPENAI_CODEX_OAUTH: &str = "openai.codex.oauth";
     pub const OPENAI_ADMIN_API_KEY: &str = "openai.admin_api_key";
+    pub const ALIBABA_QWEN_OAUTH: &str = "alibaba.qwen.oauth";
+    pub const ALIBABA_BSS_ACCESS_KEY: &str = "alibaba.bss.access_key";
     pub const ZHIPU_GLM_API_KEY: &str = "zhipu.glm.api_key";
     pub const MOONSHOT_KIMI_ACCESS_TOKEN: &str = "moonshot.kimi.access_token";
     pub const MOONSHOT_API_KEY: &str = "moonshot.api_key";
     pub const DEEPSEEK_API_KEY: &str = "deepseek.api_key";
     pub const GOOGLE_GEMINI_OAUTH: &str = "google.gemini.oauth";
+    pub const GOOGLE_GEMINI_API_KEY: &str = "google.gemini.api_key";
     pub const ANTHROPIC_CLAUDE_OAUTH: &str = "anthropic.claude.oauth";
     pub const ANTHROPIC_ADMIN_API_KEY: &str = "anthropic.admin_api_key";
 }
@@ -72,6 +75,28 @@ pub const CAPABILITIES: &[Capability] = &[
         source_label: "OpenAI organization costs (Admin API key)",
     },
     Capability {
+        id: "alibaba.qwen.coding_usage",
+        provider: ProviderId::Alibaba,
+        monitor_type: MonitorType::Coding,
+        products: &["Qwen Code"],
+        // The official Qwen Code OAuth token can call model-completion APIs,
+        // but the CLI exposes no independent read-only current-quota endpoint.
+        // A model request would consume quota, so this stays disabled rather
+        // than fabricating usage or probing through a billable request.
+        status: CapabilityStatus::Disabled,
+        accepted_scopes: &[ALIBABA_QWEN_OAUTH],
+        source_label: "Qwen Code quota source unavailable",
+    },
+    Capability {
+        id: "alibaba.bss.account_balance",
+        provider: ProviderId::Alibaba,
+        monitor_type: MonitorType::Api,
+        products: &["Alibaba Cloud account balance", "Model Studio / DashScope"],
+        status: CapabilityStatus::Verified,
+        accepted_scopes: &[ALIBABA_BSS_ACCESS_KEY],
+        source_label: "Alibaba Cloud BSS QueryAccountBalance API",
+    },
+    Capability {
         id: "zhipu.glm.coding_usage",
         provider: ProviderId::Zhipu,
         monitor_type: MonitorType::Coding,
@@ -79,6 +104,19 @@ pub const CAPABILITIES: &[Capability] = &[
         status: CapabilityStatus::Verified,
         accepted_scopes: &[ZHIPU_GLM_API_KEY],
         source_label: "GLM Coding Plan",
+    },
+    Capability {
+        id: "zhipu.api.balance",
+        provider: ProviderId::Zhipu,
+        monitor_type: MonitorType::Api,
+        products: &["BigModel API"],
+        // The account routes are authentication-gated but no stable public
+        // response contract for current billing balance is documented in the
+        // official SDK. Keep disabled until a sanitized live fixture confirms
+        // a meaningful read-only metric.
+        status: CapabilityStatus::Disabled,
+        accepted_scopes: &[ZHIPU_GLM_API_KEY],
+        source_label: "Zhipu account balance contract pending verification",
     },
     Capability {
         id: "moonshot.kimi.coding_usage",
@@ -112,12 +150,26 @@ pub const CAPABILITIES: &[Capability] = &[
         provider: ProviderId::Google,
         monitor_type: MonitorType::Coding,
         products: &["Gemini CLI", "Gemini Code Assist"],
-        // Disabled in Phase 0: the adapter no longer performs an OAuth token
-        // exchange with the Gemini CLI client identity. It stays off until a
-        // read-only, no-refresh-token flow is re-verified end to end.
-        status: CapabilityStatus::Disabled,
+        // Re-enabled after checking the current official Gemini CLI contract:
+        // loadCodeAssist + retrieveUserQuota are the CLI's own read-only quota
+        // calls. The adapter reads only an unexpired access_token and never
+        // uses the CLI OAuth client identity or refresh_token.
+        status: CapabilityStatus::Verified,
         accepted_scopes: &[GOOGLE_GEMINI_OAUTH],
         source_label: "Gemini Code Assist internal quota",
+    },
+    Capability {
+        id: "google.gemini.api_quota",
+        provider: ProviderId::Google,
+        monitor_type: MonitorType::Api,
+        products: &["Gemini API"],
+        // A Gemini API key can invoke models but cannot query Cloud Billing or
+        // current quota consumption. Cloud Quotas/Monitoring require a separate
+        // Google Cloud OAuth authorization and project contract, which this app
+        // does not yet own. Never probe through a model-generation request.
+        status: CapabilityStatus::Disabled,
+        accepted_scopes: &[GOOGLE_GEMINI_API_KEY],
+        source_label: "Gemini API quota authorization pending",
     },
     Capability {
         id: "anthropic.claude.usage",
@@ -205,6 +257,7 @@ pub fn infer_scope(
         },
         ProviderId::Google => match kind {
             "gemini_cli" | "oauth_token_bundle_v1" => GOOGLE_GEMINI_OAUTH,
+            "api_key" | "env_api_key" => GOOGLE_GEMINI_API_KEY,
             _ => return None,
         },
         ProviderId::Anthropic => match kind {
@@ -213,7 +266,14 @@ pub fn infer_scope(
             "api_key" | "env_api_key" => return None,
             _ => return None,
         },
-        ProviderId::Alibaba => return None,
+        ProviderId::Alibaba => match kind {
+            "qwen_cli" | "oauth_token_bundle_v1" => ALIBABA_QWEN_OAUTH,
+            "access_key_pair" => ALIBABA_BSS_ACCESS_KEY,
+            // A DashScope API key can invoke models but cannot query the BSS
+            // account balance, so never promote it to billing scope.
+            "api_key" | "env_api_key" => return None,
+            _ => return None,
+        },
     };
     // Manual/api-key scopes only make sense for secrets the app actually owns
     // or for explicitly detected CLI files; reject combinations that would
@@ -240,10 +300,10 @@ mod tests {
     }
 
     #[test]
-    fn google_coding_is_disabled() {
+    fn google_coding_is_verified_without_token_refresh() {
         let cap = capability_for(ProviderId::Google, MonitorType::Coding).unwrap();
-        assert_eq!(cap.status, CapabilityStatus::Disabled);
-        assert!(!verified_adapter_available(
+        assert_eq!(cap.status, CapabilityStatus::Verified);
+        assert!(verified_adapter_available(
             ProviderId::Google,
             MonitorType::Coding
         ));
@@ -290,6 +350,34 @@ mod tests {
                 "cliproxyapi_codex_oauth"
             ),
             Some(OPENAI_CODEX_OAUTH)
+        );
+    }
+
+    #[test]
+    fn alibaba_access_key_pair_maps_only_to_bss_balance() {
+        assert_eq!(
+            infer_scope(
+                ProviderId::Alibaba,
+                ConnectionMethod::Manual,
+                "access_key_pair"
+            ),
+            Some(ALIBABA_BSS_ACCESS_KEY)
+        );
+        assert!(connection_scope_allowed(
+            "alibaba.bss.account_balance",
+            ALIBABA_BSS_ACCESS_KEY
+        ));
+        assert!(!connection_scope_allowed(
+            "alibaba.qwen.coding_usage",
+            ALIBABA_BSS_ACCESS_KEY
+        ));
+    }
+
+    #[test]
+    fn dashscope_api_key_is_not_promoted_to_billing_scope() {
+        assert_eq!(
+            infer_scope(ProviderId::Alibaba, ConnectionMethod::Manual, "api_key"),
+            None
         );
     }
 }
