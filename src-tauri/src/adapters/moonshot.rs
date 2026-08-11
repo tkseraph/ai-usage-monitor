@@ -72,6 +72,7 @@ fn parse_snapshot(payload: &serde_json::Value) -> Result<AdapterSnapshot, Adapte
         billing_mode: Some(BillingMode::Prepaid),
         currency,
         balance: Some(balance),
+        balance_breakdown: None,
         cycle_spend: None,
         budget: None,
         usage_windows: Vec::new(),

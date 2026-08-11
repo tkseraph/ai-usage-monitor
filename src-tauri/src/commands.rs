@@ -27,7 +27,7 @@ use crate::{
     state::AppState,
 };
 
-const BACKUP_SCHEMA_VERSION: u32 = 3;
+const BACKUP_SCHEMA_VERSION: u32 = 4;
 const MIN_BACKUP_SCHEMA_VERSION: u32 = 1;
 const BACKUP_APPLICATION: &str = "com.ai-usage-monitor.desktop";
 const MAX_BACKUP_BYTES: u64 = 64 * 1024 * 1024;
@@ -507,6 +507,7 @@ pub async fn create_monitor(
         billing_mode: (input.monitor_type == MonitorType::Api).then_some(BillingMode::Unknown),
         currency: None,
         balance: None,
+        balance_breakdown: None,
         cycle_spend: None,
         budget: None,
         usage_windows: Vec::new(),
@@ -890,6 +891,7 @@ fn build_import_records(
                     billing_mode: monitor.billing_mode,
                     currency: monitor.currency,
                     balance: monitor.balance,
+                    balance_breakdown: monitor.balance_breakdown,
                     cycle_spend: monitor.cycle_spend,
                     budget: monitor.budget,
                     usage_windows: monitor.usage_windows,
@@ -1148,6 +1150,13 @@ fn validate_backup(bundle: &BackupBundle) -> Result<(), String> {
         }
         for number in [monitor.balance, monitor.cycle_spend, monitor.budget]
             .into_iter()
+            .chain(
+                monitor
+                    .balance_breakdown
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|breakdown| [breakdown.paid, breakdown.granted]),
+            )
             .flatten()
         {
             if !number.is_finite() {
@@ -1168,9 +1177,21 @@ fn validate_backup(bundle: &BackupBundle) -> Result<(), String> {
         if !history_ids.insert(point.id.as_str()) {
             return Err("The backup contains duplicate history IDs".into());
         }
-        for number in [point.balance, point.remaining_percent]
-            .into_iter()
-            .flatten()
+        for number in [
+            point.balance,
+            point.remaining_percent,
+            point.cycle_spend,
+            point.budget,
+        ]
+        .into_iter()
+        .chain(
+            point
+                .balance_breakdown
+                .as_ref()
+                .into_iter()
+                .flat_map(|breakdown| [breakdown.paid, breakdown.granted]),
+        )
+        .flatten()
         {
             if !number.is_finite() {
                 return Err("The backup contains an invalid history value".into());
@@ -1392,7 +1413,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_validation_accepts_versions_one_through_three() {
+    fn backup_validation_accepts_versions_one_through_four() {
         let bundle = |schema_version| BackupBundle {
             schema_version,
             application: BACKUP_APPLICATION.into(),
@@ -1406,8 +1427,9 @@ mod tests {
         assert!(validate_backup(&bundle(1)).is_ok());
         assert!(validate_backup(&bundle(2)).is_ok());
         assert!(validate_backup(&bundle(3)).is_ok());
+        assert!(validate_backup(&bundle(4)).is_ok());
         assert!(validate_backup(&bundle(0)).is_err());
-        assert!(validate_backup(&bundle(4)).is_err());
+        assert!(validate_backup(&bundle(5)).is_err());
     }
 
     fn backup_monitor(id: &str, connection_id: Option<&str>) -> BackupMonitor {
@@ -1423,6 +1445,7 @@ mod tests {
             billing_mode: None,
             currency: None,
             balance: None,
+            balance_breakdown: None,
             cycle_spend: None,
             budget: None,
             usage_windows: vec![],
@@ -1526,6 +1549,10 @@ mod tests {
                 billing_mode: Some(BillingMode::Prepaid),
                 currency: Some("USD".into()),
                 balance: Some(9876.54),
+                balance_breakdown: Some(crate::models::BalanceBreakdown {
+                    paid: Some(9000.0),
+                    granted: Some(876.54),
+                }),
                 cycle_spend: Some(123.45),
                 budget: Some(1000.0),
                 usage_windows: vec![],
@@ -1558,6 +1585,10 @@ mod tests {
             monitor_id: "secret-monitor-id".into(),
             captured_at: "2026-08-05T00:00:00Z".into(),
             balance: Some(9876.54),
+            balance_breakdown: Some(crate::models::BalanceBreakdown {
+                paid: Some(9000.0),
+                granted: Some(876.54),
+            }),
             remaining_percent: Some(17.0),
             status: MonitorStatus::Healthy,
             cycle_spend: None,
@@ -1576,6 +1607,8 @@ mod tests {
             "Secret product",
             "Private tier",
             "9876.54",
+            "9000.0",
+            "876.54",
             "123.45",
             "1000.0",
             "Sensitive source label",

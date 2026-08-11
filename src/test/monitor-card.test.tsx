@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
-import { MonitorCard } from '../components/MonitorCard';
+import { MonitorCard, urgentResetCreditIndex } from '../components/MonitorCard';
 import { makeMonitor, noop, renderWithI18n } from './helpers';
 
 function renderCard(overrides: Parameters<typeof makeMonitor>[0]) {
@@ -59,11 +59,87 @@ describe('MonitorCard usage windows', () => {
   });
 });
 
+describe('Codex reset credit expiry emphasis', () => {
+  const now = Date.parse('2026-08-12T04:00:00Z');
+
+  it('selects only the soonest future credit during its final hour', () => {
+    expect(urgentResetCreditIndex([
+      '2026-08-12T04:41:00Z',
+      '2026-08-13T01:00:00Z',
+      '2026-08-12T04:52:00Z',
+    ], now)).toBe(0);
+  });
+
+  it('does not mark exactly one hour remaining as urgent', () => {
+    expect(urgentResetCreditIndex(['2026-08-12T05:00:00Z'], now)).toBeUndefined();
+  });
+
+  it('ignores expired and invalid dates rather than warning on the wrong row', () => {
+    expect(urgentResetCreditIndex([
+      '2026-08-12T03:59:59Z',
+      'not-a-date',
+      '2026-08-12T04:30:00Z',
+    ], now)).toBe(2);
+  });
+
+  it('renders the soonest final-hour credit with the danger treatment', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    let view: ReturnType<typeof renderCard> | undefined;
+    try {
+      view = renderCard({
+        provider: 'openai',
+        monitorType: 'coding',
+        resetCreditCount: 2,
+        resetCreditExpiries: ['2026-08-12T04:41:00Z', '2026-08-13T01:00:00Z'],
+      });
+      const urgentRow = screen.getByText('Reset #1').closest('.reset-credits__row');
+      const ordinaryRow = screen.getByText('Reset #2').closest('.reset-credits__row');
+      expect(urgentRow).toHaveClass('reset-credits__row--urgent');
+      expect(urgentRow).toHaveAttribute('title', expect.stringContaining('Expires within 1 hour'));
+      expect(ordinaryRow).not.toHaveClass('reset-credits__row--urgent');
+    } finally {
+      view?.unmount();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('MonitorCard API summary', () => {
   it('shows an em dash for an unknown prepaid balance, never zero', () => {
     renderCard({ monitorType: 'api', billingMode: 'prepaid', balance: undefined });
     expect(screen.getByText('—')).toBeInTheDocument();
     expect(screen.queryByText('0')).not.toBeInTheDocument();
+  });
+
+  it('shows paid and granted DeepSeek balances without recomputing the total', () => {
+    renderCard({
+      provider: 'deepseek',
+      monitorType: 'api',
+      billingMode: 'prepaid',
+      currency: 'USD',
+      balance: 50,
+      balanceBreakdown: { paid: 40, granted: 10 },
+    });
+    expect(screen.getByText('Paid balance')).toBeInTheDocument();
+    expect(screen.getByText('Granted balance')).toBeInTheDocument();
+    expect(screen.getByText('$40.00')).toBeInTheDocument();
+    expect(screen.getByText('$10.00')).toBeInTheDocument();
+    expect(screen.getByText('$50.00')).toBeInTheDocument();
+  });
+
+  it('omits an unknown breakdown component instead of showing it as zero', () => {
+    renderCard({
+      provider: 'deepseek',
+      monitorType: 'api',
+      billingMode: 'prepaid',
+      currency: 'USD',
+      balance: 12,
+      balanceBreakdown: { granted: 2 },
+    });
+    expect(screen.queryByText('Paid balance')).not.toBeInTheDocument();
+    expect(screen.getByText('Granted balance')).toBeInTheDocument();
+    expect(screen.queryByText('$0.00')).not.toBeInTheDocument();
   });
 
   it('flags an over-budget postpaid monitor instead of clamping to zero', () => {

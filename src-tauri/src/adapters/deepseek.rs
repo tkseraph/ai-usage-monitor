@@ -3,7 +3,10 @@ use serde_json::Value;
 
 use crate::{
     credentials::ResolvedCredential,
-    models::{AdapterSnapshot, BillingMode, Monitor, MonitorType, ProviderId, SourceKind},
+    models::{
+        AdapterSnapshot, BalanceBreakdown, BillingMode, Monitor, MonitorType, ProviderId,
+        SourceKind,
+    },
 };
 
 use super::{
@@ -65,6 +68,11 @@ fn parse_snapshot(payload: &Value) -> Result<AdapterSnapshot, AdapterError> {
         .get("currency")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let balance_breakdown = BalanceBreakdown {
+        paid: selected.get("topped_up_balance").and_then(number),
+        granted: selected.get("granted_balance").and_then(number),
+    };
+    let balance_breakdown = balance_breakdown.has_values().then_some(balance_breakdown);
 
     Ok(AdapterSnapshot {
         provider_identity: None,
@@ -72,6 +80,7 @@ fn parse_snapshot(payload: &Value) -> Result<AdapterSnapshot, AdapterError> {
         billing_mode: Some(BillingMode::Prepaid),
         currency,
         balance: Some(balance),
+        balance_breakdown,
         cycle_spend: None,
         budget: None,
         usage_windows: Vec::new(),
@@ -99,13 +108,25 @@ mod tests {
     fn parses_balance_and_currency() {
         let payload = json!({
             "balance_infos": [
-                {"currency": "CNY", "total_balance": "48.50"}
+                {
+                    "currency": "CNY",
+                    "total_balance": "48.50",
+                    "topped_up_balance": "40.00",
+                    "granted_balance": "8.50"
+                }
             ]
         });
         let snapshot = parse_snapshot(&payload).unwrap();
         assert_eq!(snapshot.balance, Some(48.50));
         assert_eq!(snapshot.currency.as_deref(), Some("CNY"));
         assert_eq!(snapshot.billing_mode, Some(BillingMode::Prepaid));
+        assert_eq!(
+            snapshot.balance_breakdown,
+            Some(BalanceBreakdown {
+                paid: Some(40.0),
+                granted: Some(8.5),
+            })
+        );
     }
 
     #[test]
@@ -133,6 +154,39 @@ mod tests {
             json!({"balance_infos": [{"currency": "CNY", "total_balance": "unavailable"}]});
         let err = parse_snapshot(&payload).unwrap_err();
         assert_eq!(err.kind, AdapterErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn missing_or_invalid_breakdown_components_stay_unknown() {
+        let payload = json!({
+            "balance_infos": [{
+                "currency": "USD",
+                "total_balance": "12.00",
+                "topped_up_balance": "unavailable"
+            }]
+        });
+        let snapshot = parse_snapshot(&payload).unwrap();
+        assert_eq!(snapshot.balance, Some(12.0));
+        assert_eq!(snapshot.balance_breakdown, None);
+    }
+
+    #[test]
+    fn partial_breakdown_does_not_invent_the_missing_component() {
+        let payload = json!({
+            "balance_infos": [{
+                "currency": "USD",
+                "total_balance": "12.00",
+                "granted_balance": "2.00"
+            }]
+        });
+        let snapshot = parse_snapshot(&payload).unwrap();
+        assert_eq!(
+            snapshot.balance_breakdown,
+            Some(BalanceBreakdown {
+                paid: None,
+                granted: Some(2.0),
+            })
+        );
     }
 
     #[test]

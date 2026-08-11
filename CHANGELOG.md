@@ -21,6 +21,12 @@ All notable changes to this project will be documented in this file.
 - Re-verified Gemini Code Assist quota adapter that never uses CLI refresh
   tokens or an embedded OAuth client identity.
 - Sleep/wake catch-up staggering without replaying missed refresh intervals.
+- Codex reset-credit final-hour emphasis: only the soonest valid future credit
+  turns red when fewer than 60 minutes remain.
+- DeepSeek paid and granted balance breakdown, preserving unknown components
+  without replacing the Provider-reported total.
+- Provider data-source guides and a capability acceptance matrix covering
+  authorization scope, source stability, and release evidence.
 
 ### Changed
 

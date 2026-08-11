@@ -11,7 +11,7 @@ const messages: Record<Locale, Record<string, string>> = {
     autoRefresh: '定时刷新', on: '开启', off: '关闭', nextRun: '下次约', lastUpdated: '最后成功', source: '数据源',
     remaining: '剩余', used: '已使用', reset: '重置', estimated: '预计', providerNotSupplied: 'Provider 未提供',
     manualRefresh: '单独刷新', participate: '参与定时刷新', details: '详情', archive: '归档', retryAt: '可重试', failures: '连续失败',
-    prepaid: '预付费', postpaid: '后付费', free_tier: '免费层', unknown: '未知模式', balance: '账户余额', cycleSpend: '本期消费', budget: '预算', overBudget: '已超支',
+    prepaid: '预付费', postpaid: '后付费', free_tier: '免费层', unknown: '未知模式', balance: '账户余额', paidBalance: '付费余额', grantedBalance: '赠送余额', cycleSpend: '本期消费', budget: '预算', overBudget: '已超支',
     demoBanner: '当前是浏览器演示模式。数据均标记为演示；Tauri 桌面版会调用本机 Provider Adapter。',
     empty: '没有符合条件的监控项', emptyHint: '调整筛选条件，或添加一个新账号。',
     globalAuto: '全局定时刷新', interval: '刷新周期', minutes: '分钟', theme: '主题', language: '语言', retention: '历史保留',
@@ -26,7 +26,7 @@ const messages: Record<Locale, Record<string, string>> = {
     back: '上一步', continue: '继续', create: '创建并验证', cancel: '取消', detectedCredentials: '检测到的凭证', noCredentials: '未检测到可用凭证',
     webDemoCredential: '浏览器演示凭证', liveSource: '实时', nonPublic: '非公开', official: '官方', local: '本地会话', demo: '演示',
     dataStale: '正在显示最后一次成功数据', settingsSaved: '设置已保存', compactCards: '紧凑卡片',
-    resetCreditsAvailable: '主动重置次数', resetCreditNth: '第 {n} 次',
+    resetCreditsAvailable: '主动重置次数', resetCreditNth: '第 {n} 次', resetCreditExpiringSoon: '将在 1 小时内过期',
   },
   en: {
     appName: 'AI Usage Monitor', coding: 'Coding Plans', api: 'API Balance', history: 'History', accounts: 'Accounts & Credentials', accountsShort: 'Accounts', settings: 'Settings',
@@ -36,7 +36,7 @@ const messages: Record<Locale, Record<string, string>> = {
     autoRefresh: 'Scheduled refresh', on: 'On', off: 'Off', nextRun: 'Next around', lastUpdated: 'Last success', source: 'Source',
     remaining: 'Remaining', used: 'Used', reset: 'Resets', estimated: 'Estimated', providerNotSupplied: 'Not provided by provider',
     manualRefresh: 'Refresh', participate: 'Include in scheduled refresh', details: 'Details', archive: 'Archive', retryAt: 'Retry at', failures: 'Consecutive failures',
-    prepaid: 'Prepaid', postpaid: 'Postpaid', free_tier: 'Free tier', unknown: 'Unknown', balance: 'Balance', cycleSpend: 'Cycle spend', budget: 'Budget', overBudget: 'Over budget',
+    prepaid: 'Prepaid', postpaid: 'Postpaid', free_tier: 'Free tier', unknown: 'Unknown', balance: 'Balance', paidBalance: 'Paid balance', grantedBalance: 'Granted balance', cycleSpend: 'Cycle spend', budget: 'Budget', overBudget: 'Over budget',
     demoBanner: 'Browser demo mode. All values are marked as demo; the Tauri desktop build uses local provider adapters.',
     empty: 'No matching monitors', emptyHint: 'Adjust filters or add a new account.',
     globalAuto: 'Global scheduled refresh', interval: 'Refresh interval', minutes: 'min', theme: 'Theme', language: 'Language', retention: 'History retention',
@@ -51,7 +51,7 @@ const messages: Record<Locale, Record<string, string>> = {
     back: 'Back', continue: 'Continue', create: 'Create & validate', cancel: 'Cancel', detectedCredentials: 'Detected credentials', noCredentials: 'No credentials detected',
     webDemoCredential: 'Browser demo credential', liveSource: 'Live', nonPublic: 'Non-public', official: 'Official', local: 'Local session', demo: 'Demo',
     dataStale: 'Showing the last successful snapshot', settingsSaved: 'Settings saved', compactCards: 'Compact cards',
-    resetCreditsAvailable: 'Active resets', resetCreditNth: 'Reset #{n}',
+    resetCreditsAvailable: 'Active resets', resetCreditNth: 'Reset #{n}', resetCreditExpiringSoon: 'Expires within 1 hour',
   },
 };
 

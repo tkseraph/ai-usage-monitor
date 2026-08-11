@@ -62,6 +62,7 @@ impl ProviderAdapter for AnthropicCostAdapter {
             billing_mode: Some(BillingMode::Postpaid),
             currency,
             balance: None,
+            balance_breakdown: None,
             cycle_spend: Some(total),
             budget: None,
             usage_windows: Vec::new(),

@@ -245,7 +245,7 @@ function simulatedRefresh(monitor: Monitor): Monitor {
 
 type BackupMonitor = Omit<Pick<Monitor,
   'id' | 'connectionId' | 'provider' | 'product' | 'accountName' | 'providerIdentity' | 'monitorType' |
-  'planTier' | 'billingMode' | 'currency' | 'balance' | 'cycleSpend' | 'budget' |
+  'planTier' | 'billingMode' | 'currency' | 'balance' | 'balanceBreakdown' | 'cycleSpend' | 'budget' |
   'usageWindows' | 'alertRule' | 'sourceKind' | 'sourceLabel' | 'lastSuccessAt' | 'autoRefresh' | 'archived'
 >, 'alertRule'> & { alertRule?: AlertRule };
 
@@ -258,7 +258,7 @@ interface BackupConnection {
 }
 
 interface BrowserBackupBundle {
-  schemaVersion: 1 | 2 | 3;
+  schemaVersion: 1 | 2 | 3 | 4;
   application: 'com.ai-usage-monitor.desktop';
   exportedAt: string;
   settings: AppSettings;
@@ -296,6 +296,7 @@ function toBackupMonitor(monitor: Monitor): BackupMonitor {
     billingMode: monitor.billingMode,
     currency: monitor.currency,
     balance: monitor.balance,
+    balanceBreakdown: monitor.balanceBreakdown,
     cycleSpend: monitor.cycleSpend,
     budget: monitor.budget,
     usageWindows: monitor.usageWindows,
@@ -705,7 +706,7 @@ export const backend = {
     if (isTauriRuntime()) return invoke<BackupExportResult>('export_backup');
     const connections = readDemoConnections();
     const bundle: BrowserBackupBundle = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       application: 'com.ai-usage-monitor.desktop',
       exportedAt: new Date().toISOString(),
       settings: await this.getSettings(),
@@ -782,15 +783,15 @@ export const backend = {
     if (!file) return { canceled: true, importedMonitorCount: 0, skippedMonitorCount: 0, importedHistoryCount: 0 };
     if (file.size > 64 * 1024 * 1024) throw new Error('Backup file exceeds 64 MiB');
     const parsed = JSON.parse(await file.text()) as Partial<BrowserBackupBundle>;
-    if ((parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2 && parsed.schemaVersion !== 3)
+    if ((parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2 && parsed.schemaVersion !== 3 && parsed.schemaVersion !== 4)
       || parsed.application !== 'com.ai-usage-monitor.desktop'
       || !Array.isArray(parsed.monitors)
       || !Array.isArray(parsed.history)
-      || (parsed.schemaVersion === 3 && !Array.isArray(parsed.connections))) {
+      || ((parsed.schemaVersion === 3 || parsed.schemaVersion === 4) && !Array.isArray(parsed.connections))) {
       throw new Error('Unsupported backup file');
     }
     const backupConnections = new Map<string, BackupConnection>();
-    if (parsed.schemaVersion === 3) {
+    if (parsed.schemaVersion === 3 || parsed.schemaVersion === 4) {
       for (const connection of parsed.connections ?? []) {
         if (!connection || typeof connection.id !== 'string'
           || !BACKUP_PROVIDER_IDS.includes(connection.provider)
@@ -814,10 +815,11 @@ export const backend = {
     let skippedMonitorCount = 0;
     for (const monitor of parsed.monitors) {
       if (!isBackupMonitor(monitor)) throw new Error('Unsupported backup file');
-      const backupConnection = parsed.schemaVersion === 3 && monitor.connectionId
+      const hasConnectionSchema = parsed.schemaVersion === 3 || parsed.schemaVersion === 4;
+      const backupConnection = hasConnectionSchema && monitor.connectionId
         ? backupConnections.get(monitor.connectionId)
         : undefined;
-      if (parsed.schemaVersion === 3
+      if (hasConnectionSchema
         && (!monitor.connectionId || !backupConnection || backupConnection.provider !== monitor.provider)) {
         throw new Error('Unsupported backup file');
       }

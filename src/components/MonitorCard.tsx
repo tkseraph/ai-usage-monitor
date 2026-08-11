@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { Archive, CalendarClock, RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react';
 import { PROVIDER_MAP } from '../data/providers';
@@ -5,6 +6,75 @@ import { compactNumber, formatDateTime, formatDateTimeWithZone, formatMoney, for
 import { useI18n } from '../lib/i18n';
 import type { Monitor, UsageWindow } from '../types';
 import { ProgressBar, ProviderMark, SourceBadge, StatusBadge, Switch } from './Primitives';
+
+const RESET_CREDIT_URGENT_WINDOW_MS = 60 * 60 * 1_000;
+
+/**
+ * Match CLIProxyAPI Management's expiry emphasis rule: among valid future
+ * reset credits, highlight only the soonest one and only during its final hour.
+ * Exactly one hour remaining is informational, not urgent.
+ */
+export function urgentResetCreditIndex(
+  expiries: string[] | undefined,
+  nowMs: number,
+): number | undefined {
+  let urgent: { index: number; expiresAtMs: number } | undefined;
+  for (const [index, expiresAt] of (expiries ?? []).entries()) {
+    const expiresAtMs = Date.parse(expiresAt);
+    if (!Number.isFinite(expiresAtMs)) continue;
+    const remainingMs = expiresAtMs - nowMs;
+    if (remainingMs <= 0 || remainingMs >= RESET_CREDIT_URGENT_WINDOW_MS) continue;
+    if (!urgent || expiresAtMs < urgent.expiresAtMs) urgent = { index, expiresAtMs };
+  }
+  return urgent?.index;
+}
+
+function ResetCredits({ count, expiries }: { count: number; expiries: string[] | undefined }) {
+  const { t, locale } = useI18n();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Refresh the urgency state without waiting for a Provider refresh. This lets
+  // a credit enter its final-hour warning state while the app sits open.
+  useEffect(() => {
+    if (!expiries?.length) return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [expiries]);
+
+  const urgentIndex = useMemo(
+    () => urgentResetCreditIndex(expiries, nowMs),
+    [expiries, nowMs],
+  );
+
+  return (
+    <div className="reset-credits">
+      <div className="reset-credits__summary">
+        <RotateCcw size={14} />
+        <span className="reset-credits__title">{t('resetCreditsAvailable')}</span>
+        <strong className="reset-credits__count">{count}</strong>
+      </div>
+      {expiries && expiries.length > 0 && (
+        <div className="reset-credits__list">
+          {expiries.map((expiresAt, index) => {
+            const urgent = index === urgentIndex;
+            const iso = isoTitle(expiresAt);
+            return (
+              <div
+                className={clsx('reset-credits__row', urgent && 'reset-credits__row--urgent')}
+                key={`${expiresAt}-${index}`}
+                title={urgent ? `${iso ?? expiresAt} · ${t('resetCreditExpiringSoon')}` : iso}
+              >
+                <span className="reset-credits__nth">{t('resetCreditNth').replace('{n}', String(index + 1))}</span>
+                <strong className="reset-credits__date">{formatDateTimeWithZone(expiresAt, locale)}</strong>
+                <span className="reset-credits__relative">{formatRelative(expiresAt, locale)}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function UsageWindowRow({ window }: { window: UsageWindow }) {
   const { t, locale } = useI18n();
@@ -59,6 +129,16 @@ function ApiSummary({ monitor }: { monitor: Monitor }) {
       <div className="api-summary">
         <span className="metric-label">{t('balance')}</span>
         <strong className="metric-value">{formatMoney(monitor.balance, monitor.currency, locale)}</strong>
+        {(monitor.balanceBreakdown?.paid !== undefined || monitor.balanceBreakdown?.granted !== undefined) && (
+          <div className="balance-breakdown" aria-label={locale === 'zh-CN' ? '余额构成' : 'Balance breakdown'}>
+            {monitor.balanceBreakdown?.paid !== undefined && (
+              <span><small>{t('paidBalance')}</small><strong>{formatMoney(monitor.balanceBreakdown.paid, monitor.currency, locale)}</strong></span>
+            )}
+            {monitor.balanceBreakdown?.granted !== undefined && (
+              <span><small>{t('grantedBalance')}</small><strong>{formatMoney(monitor.balanceBreakdown.granted, monitor.currency, locale)}</strong></span>
+            )}
+          </div>
+        )}
         {monitor.cycleSpend !== undefined && <span className="metric-subtle">{t('cycleSpend')} {formatMoney(monitor.cycleSpend, monitor.currency, locale)}</span>}
       </div>
     );
@@ -142,24 +222,7 @@ export function MonitorCard({ monitor, refreshing, onRefresh, onToggleAutoRefres
 
       <div className="monitor-card__body">
         {monitor.monitorType === 'coding' && monitor.resetCreditCount !== undefined && (
-          <div className="reset-credits">
-            <div className="reset-credits__summary">
-              <RotateCcw size={14} />
-              <span className="reset-credits__title">{t('resetCreditsAvailable')}</span>
-              <strong className="reset-credits__count">{monitor.resetCreditCount}</strong>
-            </div>
-            {monitor.resetCreditExpiries && monitor.resetCreditExpiries.length > 0 && (
-              <div className="reset-credits__list">
-                {monitor.resetCreditExpiries.map((expiresAt, index) => (
-                  <div className="reset-credits__row" key={`${expiresAt}-${index}`} title={isoTitle(expiresAt)}>
-                    <span className="reset-credits__nth">{t('resetCreditNth').replace('{n}', String(index + 1))}</span>
-                    <strong className="reset-credits__date">{formatDateTimeWithZone(expiresAt, locale)}</strong>
-                    <span className="reset-credits__relative">{formatRelative(expiresAt, locale)}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <ResetCredits count={monitor.resetCreditCount} expiries={monitor.resetCreditExpiries} />
         )}
         {monitor.monitorType === 'coding'
           ? monitor.usageWindows.length

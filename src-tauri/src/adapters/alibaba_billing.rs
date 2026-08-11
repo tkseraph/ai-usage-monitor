@@ -178,6 +178,7 @@ fn parse_snapshot(payload: &Value) -> Result<AdapterSnapshot, AdapterError> {
         billing_mode: Some(BillingMode::Prepaid),
         currency,
         balance: Some(balance),
+        balance_breakdown: None,
         cycle_spend: None,
         budget: None,
         usage_windows: Vec::new(),

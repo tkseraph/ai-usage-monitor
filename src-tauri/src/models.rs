@@ -315,6 +315,23 @@ fn normalize_percent(value: f64, fallback: f64) -> f64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct BalanceBreakdown {
+    /// Credit purchased or topped up by the account owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paid: Option<f64>,
+    /// Promotional or Provider-granted credit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub granted: Option<f64>,
+}
+
+impl BalanceBreakdown {
+    pub fn has_values(&self) -> bool {
+        self.paid.is_some() || self.granted.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct UsageWindow {
     pub id: String,
     pub label: String,
@@ -358,6 +375,10 @@ pub struct Monitor {
     pub currency: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub balance: Option<f64>,
+    /// Optional same-currency decomposition of the authoritative total balance.
+    /// Missing components remain unknown rather than being coerced to zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_breakdown: Option<BalanceBreakdown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cycle_spend: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -411,6 +432,8 @@ pub struct HistoryPoint {
     pub captured_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub balance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_breakdown: Option<BalanceBreakdown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_percent: Option<f64>,
     pub status: MonitorStatus,
@@ -556,6 +579,7 @@ pub struct AdapterSnapshot {
     pub billing_mode: Option<BillingMode>,
     pub currency: Option<String>,
     pub balance: Option<f64>,
+    pub balance_breakdown: Option<BalanceBreakdown>,
     pub cycle_spend: Option<f64>,
     pub budget: Option<f64>,
     pub usage_windows: Vec<UsageWindow>,
@@ -626,6 +650,10 @@ pub struct BackupMonitor {
     pub currency: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub balance: Option<f64>,
+    /// Optional same-currency decomposition of the authoritative total balance.
+    /// Missing components remain unknown rather than being coerced to zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_breakdown: Option<BalanceBreakdown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cycle_spend: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -655,6 +683,7 @@ impl From<&Monitor> for BackupMonitor {
             billing_mode: monitor.billing_mode,
             currency: monitor.currency.clone(),
             balance: monitor.balance,
+            balance_breakdown: monitor.balance_breakdown.clone(),
             cycle_spend: monitor.cycle_spend,
             budget: monitor.budget,
             usage_windows: monitor.usage_windows.clone(),
@@ -701,6 +730,20 @@ pub struct BackupImportResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balance_breakdown_omits_unknown_components_instead_of_serializing_zero() {
+        let value = serde_json::to_value(BalanceBreakdown {
+            paid: None,
+            granted: Some(2.5),
+        })
+        .unwrap();
+        assert!(value.get("paid").is_none());
+        assert_eq!(
+            value.get("granted").and_then(|value| value.as_f64()),
+            Some(2.5)
+        );
+    }
 
     #[test]
     fn settings_enforce_minimum_refresh_interval() {
@@ -750,6 +793,7 @@ mod tests {
             billing_mode: None,
             currency: None,
             balance: None,
+            balance_breakdown: None,
             cycle_spend: None,
             budget: None,
             usage_windows: vec![],

@@ -263,6 +263,7 @@ mod tests {
                 billing_mode: Some(BillingMode::Prepaid),
                 currency: Some("CNY".into()),
                 balance: Some(balance),
+                balance_breakdown: None,
                 cycle_spend: None,
                 budget: None,
                 usage_windows: vec![],

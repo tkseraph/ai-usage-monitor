@@ -143,6 +143,13 @@ export interface AlertRule {
   notifyAuthFailure: boolean;
 }
 
+export interface BalanceBreakdown {
+  /** Credit purchased or topped up by the account owner. */
+  paid?: number;
+  /** Promotional or Provider-granted credit. */
+  granted?: number;
+}
+
 export interface Monitor {
   id: string;
   provider: ProviderId;
@@ -155,6 +162,7 @@ export interface Monitor {
   billingMode?: BillingMode;
   currency?: string;
   balance?: number;
+  balanceBreakdown?: BalanceBreakdown;
   cycleSpend?: number;
   budget?: number;
   usageWindows: UsageWindow[];
@@ -197,6 +205,7 @@ export interface HistoryPoint {
   monitorId: string;
   capturedAt: string;
   balance?: number;
+  balanceBreakdown?: BalanceBreakdown;
   remainingPercent?: number;
   status: MonitorStatus;
   cycleSpend?: number;

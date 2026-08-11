@@ -80,6 +80,7 @@ impl ProviderAdapter for KimiCodingAdapter {
             billing_mode: None,
             currency: None,
             balance: None,
+            balance_breakdown: None,
             cycle_spend: None,
             budget: None,
             usage_windows: windows,

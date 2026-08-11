@@ -33,6 +33,8 @@ export const DEMO_MONITORS: Monitor[] = [
       { id: 'weekly', label: '周额度', remainingPercent: 41, usedPercent: 59, resetAt: isoAhead(5480) },
     ],
     alertRule: { ...DEFAULT_ALERT_RULE },
+    resetCreditCount: 2,
+    resetCreditExpiries: [isoAhead(41), isoAhead(21 * 60)],
     status: 'healthy', sourceKind: 'internal', sourceLabel: '本地 Codex 会话 · 非公开只读接口',
     lastSuccessAt: isoAgo(7), lastAttemptAt: isoAgo(7), consecutiveFailures: 0,
     autoRefresh: true, archived: false, credentialSource: '~/.codex/auth.json',
@@ -63,6 +65,7 @@ export const DEMO_MONITORS: Monitor[] = [
   {
     id: 'deepseek-main', provider: 'deepseek', product: 'DeepSeek API', accountName: '主 API 账户',
     providerIdentity: 'acct_•••7291', monitorType: 'api', billingMode: 'prepaid', currency: 'CNY', balance: 286.42,
+    balanceBreakdown: { paid: 250, granted: 36.42 },
     cycleSpend: 37.18, usageWindows: [], alertRule: { ...DEFAULT_ALERT_RULE },
     status: 'healthy', sourceKind: 'official', sourceLabel: '官方余额 API',
     lastSuccessAt: isoAgo(4), lastAttemptAt: isoAgo(4), consecutiveFailures: 0, autoRefresh: true, archived: false,

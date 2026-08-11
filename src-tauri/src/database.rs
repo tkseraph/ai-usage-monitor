@@ -7,12 +7,12 @@ use std::{
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::models::{
-    AdapterSnapshot, AlertRule, AppSettings, AuthorizationConnection, BillingMode,
-    ConnectionMethod, ConnectionRecord, ConnectionStatus, HistoryPoint, Monitor, MonitorRecord,
-    MonitorStatus, MonitorType, ProviderId, SourceKind, UsageWindow,
+    AdapterSnapshot, AlertRule, AppSettings, AuthorizationConnection, BalanceBreakdown,
+    BillingMode, ConnectionMethod, ConnectionRecord, ConnectionStatus, HistoryPoint, Monitor,
+    MonitorRecord, MonitorStatus, MonitorType, ProviderId, SourceKind, UsageWindow,
 };
 
-const LATEST_SCHEMA_VERSION: i64 = 8;
+const LATEST_SCHEMA_VERSION: i64 = 9;
 
 #[derive(Clone)]
 pub struct Database {
@@ -287,6 +287,12 @@ impl Database {
     ) -> Result<Monitor, String> {
         let windows = serde_json::to_string(&snapshot.usage_windows)
             .map_err(|_| "Could not encode usage windows".to_string())?;
+        let balance_breakdown = snapshot
+            .balance_breakdown
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "Could not encode balance breakdown".to_string())?;
         let reset_credit_expiries = snapshot
             .reset_credit_expiries
             .as_ref()
@@ -305,6 +311,7 @@ impl Database {
                    next_retry_at = NULL, error_message = NULL, consecutive_failures = 0,
                    failure_category = NULL,
                    reset_credit_count = ?13, reset_credit_expiries_json = ?14,
+                   balance_breakdown_json = ?15,
                    updated_at = ?12
                  WHERE id = ?1",
                     params![
@@ -322,6 +329,7 @@ impl Database {
                         now,
                         snapshot.reset_credit_count.map(i64::from),
                         reset_credit_expiries,
+                        balance_breakdown,
                     ],
                 )
                 .map_err(db_error)?;
@@ -518,13 +526,15 @@ impl Database {
         let (sql, parameter): (&str, Option<&str>) = match monitor_id {
             Some(id) => (
                 "SELECT id, monitor_id, captured_at, balance, remaining_percent, status,
-                        cycle_spend, budget, currency, failure_category, usage_windows_json
+                        cycle_spend, budget, currency, failure_category, usage_windows_json,
+                        balance_breakdown_json
                  FROM snapshots WHERE monitor_id = ?1 ORDER BY captured_at ASC",
                 Some(id),
             ),
             None => (
                 "SELECT id, monitor_id, captured_at, balance, remaining_percent, status,
-                        cycle_spend, budget, currency, failure_category, usage_windows_json
+                        cycle_spend, budget, currency, failure_category, usage_windows_json,
+                        balance_breakdown_json
                  FROM snapshots ORDER BY captured_at ASC",
                 None,
             ),
@@ -536,11 +546,15 @@ impl Database {
             let usage_windows: Vec<UsageWindow> = windows_json
                 .and_then(|raw| serde_json::from_str(&raw).ok())
                 .unwrap_or_default();
+            let balance_breakdown = row
+                .get::<_, Option<String>>(11)?
+                .and_then(|raw| serde_json::from_str::<BalanceBreakdown>(&raw).ok());
             Ok(HistoryPoint {
                 id: row.get(0)?,
                 monitor_id: row.get(1)?,
                 captured_at: row.get(2)?,
                 balance: row.get(3)?,
+                balance_breakdown,
                 remaining_percent: row.get(4)?,
                 status: MonitorStatus::parse(&status).ok_or_else(|| invalid_value("status"))?,
                 cycle_spend: row.get(6)?,
@@ -673,11 +687,27 @@ impl Database {
             if !imported_ids.contains(&point.monitor_id) {
                 continue;
             }
+            let windows_json = if point.usage_windows.is_empty() {
+                None
+            } else {
+                Some(
+                    serde_json::to_string(&point.usage_windows)
+                        .map_err(|_| "Could not encode imported usage windows".to_string())?,
+                )
+            };
+            let balance_breakdown_json = point
+                .balance_breakdown
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| "Could not encode imported balance breakdown".to_string())?;
             imported_history_count += transaction
                 .execute(
                     "INSERT OR IGNORE INTO snapshots (
-                       id, monitor_id, captured_at, balance, remaining_percent, status
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                       id, monitor_id, captured_at, balance, remaining_percent, status,
+                       cycle_spend, budget, currency, failure_category, usage_windows_json,
+                       balance_breakdown_json
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         point.id,
                         point.monitor_id,
@@ -685,6 +715,12 @@ impl Database {
                         point.balance,
                         point.remaining_percent,
                         point.status.as_str(),
+                        point.cycle_spend,
+                        point.budget,
+                        point.currency,
+                        point.failure_category,
+                        windows_json,
+                        balance_breakdown_json,
                     ],
                 )
                 .map_err(db_error)?;
@@ -803,12 +839,19 @@ fn insert_snapshot_row(
                 .map_err(|_| "Could not encode usage windows".to_string())?,
         )
     };
+    let balance_breakdown_json = monitor
+        .balance_breakdown
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| "Could not encode balance breakdown".to_string())?;
     connection
         .execute(
             "INSERT INTO snapshots (
                id, monitor_id, captured_at, balance, remaining_percent, status,
-               cycle_spend, budget, currency, failure_category, usage_windows_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+               cycle_spend, budget, currency, failure_category, usage_windows_json,
+               balance_breakdown_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 uuid::Uuid::new_v4().to_string(),
                 monitor.id,
@@ -821,6 +864,7 @@ fn insert_snapshot_row(
                 monitor.currency,
                 monitor.failure_category,
                 windows_json,
+                balance_breakdown_json,
             ],
         )
         .map_err(db_error)?;
@@ -857,6 +901,7 @@ fn migrate(connection: &mut Connection) -> Result<(), String> {
             6 => MIGRATION_6,
             7 => MIGRATION_7,
             8 => MIGRATION_8,
+            9 => MIGRATION_9,
             _ => return Err("The local database migration is unavailable".into()),
         };
         let transaction = connection.transaction().map_err(db_error)?;
@@ -1070,6 +1115,14 @@ ALTER TABLE snapshots ADD COLUMN failure_category TEXT;
 ALTER TABLE snapshots ADD COLUMN usage_windows_json TEXT;
 ";
 
+// Migration 9 persists an optional same-currency balance decomposition. The
+// authoritative total remains in `balance`; absent paid/granted components stay
+// NULL in the JSON rather than being invented as zero.
+const MIGRATION_9: &str = "
+ALTER TABLE monitors ADD COLUMN balance_breakdown_json TEXT;
+ALTER TABLE snapshots ADD COLUMN balance_breakdown_json TEXT;
+";
+
 fn insert_connection_from_monitor(
     connection: &Connection,
     record: &MonitorRecord,
@@ -1131,6 +1184,12 @@ fn insert_monitor_row(
     let monitor = &record.monitor;
     let windows = serde_json::to_string(&monitor.usage_windows)
         .map_err(|_| "Could not encode usage windows".to_string())?;
+    let balance_breakdown = monitor
+        .balance_breakdown
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| "Could not encode balance breakdown".to_string())?;
     connection
         .execute(
             "INSERT INTO monitors (
@@ -1140,11 +1199,11 @@ fn insert_monitor_row(
                last_success_at, last_attempt_at, next_retry_at, error_message,
                consecutive_failures, auto_refresh, archived, credential_mode,
                credential_kind, credential_path, credential_store_key, created_at, updated_at,
-               connection_id, capability_id
+               connection_id, capability_id, balance_breakdown_json
              ) VALUES (
                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24,
-               ?25, ?26, ?27, ?28, ?29, ?30, ?31
+               ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32
              )",
             params![
                 monitor.id,
@@ -1178,6 +1237,7 @@ fn insert_monitor_row(
                 now,
                 record.connection_id,
                 monitor.capability_id,
+                balance_breakdown,
             ],
         )
         .map_err(db_error)?;
@@ -1273,7 +1333,7 @@ const SELECT_MONITOR: &str =
             ar.api_balance_threshold, ar.consecutive_failure_threshold,
             ar.notify_auth_failure,
             m.reset_credit_count, m.reset_credit_expiries_json, m.capability_id,
-            m.failure_category
+            m.failure_category, m.balance_breakdown_json
      FROM monitors m
      JOIN authorization_connections c ON c.id = m.connection_id
      LEFT JOIN alert_rules ar ON ar.monitor_id = m.id";
@@ -1304,6 +1364,13 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<MonitorRecord> {
 
     let usage_windows: Vec<UsageWindow> =
         serde_json::from_str(&windows_json).map_err(|_| invalid_value("usage_windows_json"))?;
+    let balance_breakdown = row
+        .get::<_, Option<String>>(39)?
+        .map(|raw| {
+            serde_json::from_str::<BalanceBreakdown>(&raw)
+                .map_err(|_| invalid_value("balance_breakdown_json"))
+        })
+        .transpose()?;
     let defaults = AlertRule::default();
     let alert_rule = AlertRule {
         enabled: row.get::<_, Option<bool>>(29)?.unwrap_or(defaults.enabled),
@@ -1345,6 +1412,7 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<MonitorRecord> {
                 .transpose_option("billing_mode")?,
             currency: row.get(8)?,
             balance: row.get(9)?,
+            balance_breakdown,
             cycle_spend: row.get(10)?,
             budget: row.get(11)?,
             usage_windows,
@@ -1436,6 +1504,7 @@ mod tests {
                 billing_mode: Some(BillingMode::Unknown),
                 currency: None,
                 balance: None,
+                balance_breakdown: None,
                 cycle_spend: None,
                 budget: None,
                 usage_windows: vec![],
@@ -1504,7 +1573,7 @@ mod tests {
                    applied_at TEXT NOT NULL
                  );
                  INSERT INTO schema_migrations (version, applied_at)
-                 VALUES (9, '2026-08-05T00:00:00Z');",
+                 VALUES (10, '2026-08-05T00:00:00Z');",
             )
             .unwrap();
         drop(connection);
@@ -1737,6 +1806,10 @@ mod tests {
             billing_mode: Some(BillingMode::Prepaid),
             currency: Some("CNY".into()),
             balance: Some(42.5),
+            balance_breakdown: Some(BalanceBreakdown {
+                paid: Some(40.0),
+                granted: Some(2.5),
+            }),
             cycle_spend: None,
             budget: None,
             usage_windows: vec![],
@@ -1758,11 +1831,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(failed.balance, Some(42.5));
+        assert_eq!(
+            failed.balance_breakdown,
+            Some(BalanceBreakdown {
+                paid: Some(40.0),
+                granted: Some(2.5),
+            })
+        );
         assert_eq!(failed.currency.as_deref(), Some("CNY"));
         assert_eq!(failed.status, MonitorStatus::Stale);
         assert_eq!(failed.consecutive_failures, 1);
         assert_eq!(failed.failure_category.as_deref(), Some("network"));
-        assert_eq!(db.list_history(Some("monitor-1")).unwrap().len(), 2);
+        let history = db.list_history(Some("monitor-1")).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].balance_breakdown, failed.balance_breakdown);
+        assert_eq!(history[1].balance_breakdown, failed.balance_breakdown);
         drop(db);
         let _ = std::fs::remove_file(path);
     }
@@ -1850,6 +1933,7 @@ mod tests {
             billing_mode: Some(BillingMode::Prepaid),
             currency: Some("CNY".into()),
             balance: Some(1.0),
+            balance_breakdown: None,
             cycle_spend: None,
             budget: None,
             usage_windows: vec![],
@@ -1949,6 +2033,10 @@ mod tests {
             monitor_id: "monitor-1".into(),
             captured_at: "2026-08-01T00:10:00Z".into(),
             balance: Some(12.5),
+            balance_breakdown: Some(BalanceBreakdown {
+                paid: Some(10.0),
+                granted: Some(2.5),
+            }),
             remaining_percent: None,
             status: MonitorStatus::Healthy,
             cycle_spend: None,
@@ -1978,7 +2066,12 @@ mod tests {
         assert!(stored.credential_store_key.is_none());
         assert_eq!(stored.monitor.status, MonitorStatus::AuthRequired);
         assert_eq!(stored.monitor.alert_rule, imported.monitor.alert_rule);
-        assert_eq!(db.list_history(Some("monitor-1")).unwrap().len(), 1);
+        let imported_history = db.list_history(Some("monitor-1")).unwrap();
+        assert_eq!(imported_history.len(), 1);
+        assert_eq!(
+            imported_history[0].balance_breakdown,
+            history[0].balance_breakdown
+        );
         assert!(!db.get_settings().unwrap().auto_refresh_enabled);
 
         assert_eq!(
@@ -2103,6 +2196,7 @@ mod tests {
             billing_mode: Some(BillingMode::Prepaid),
             currency: Some("USD".into()),
             balance: Some(5.0),
+            balance_breakdown: None,
             cycle_spend: None,
             budget: None,
             usage_windows: vec![],
@@ -2145,6 +2239,7 @@ mod tests {
             billing_mode: Some(BillingMode::Prepaid),
             currency: Some("USD".into()),
             balance: Some(1.0),
+            balance_breakdown: None,
             cycle_spend: None,
             budget: None,
             usage_windows: vec![],
