@@ -119,6 +119,32 @@ Never test the updater with unsigned artifacts.
 7. Replace an updater artifact/signature in a private test release and confirm
    installation is rejected. Do not weaken TLS or signature verification.
 
+## Unsigned public releases
+
+When platform signing certificates are unavailable, a maintainer may explicitly
+publish a clearly labeled unsigned release through
+`.github/workflows/unsigned-release.yml`. This is a separate manual distribution
+channel and does not weaken or replace the signed release workflow.
+
+Unsigned public releases:
+
+- use an existing version tag whose version has already passed ordinary CI;
+- build on GitHub-hosted macOS and Windows runners and run the native startup
+  smoke test before publication;
+- verify that macOS has no Developer ID identity and Windows installers report
+  `NotSigned`, then add `UNSIGNED` to every installer filename;
+- publish SHA-256 checksums for download-integrity checking;
+- display a bilingual warning that Gatekeeper or SmartScreen may block the
+  installer or identify an unknown publisher;
+- never include updater `.sig` files or `latest.json`, and are never used as an
+  automatic-update channel;
+- never advise disabling or weakening Gatekeeper, XProtect, SmartScreen, TLS, or
+  other operating-system protections.
+
+SHA-256 checksums prove only that a downloaded file matches the GitHub Release
+asset. They do not establish publisher identity and do not replace Developer ID,
+Apple notarization, Windows Authenticode, or a Tauri updater signature.
+
 ## Unsigned CI artifacts
 
 The CI workflow's bundle artifacts are intentionally unsigned. They are for

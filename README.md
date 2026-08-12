@@ -99,7 +99,7 @@ CI 会在 macOS 和 Windows 上验证前端及 Rust 代码，并上传用于安�
 - 使用应用内嵌的更新公钥验证产物；
 - 永远不加载远程 Adapter 脚本。
 
-关于密钥生成、代码签名、公证和 RC 验证，请参阅[发布与签名](docs/release.md)。
+关于密钥生成、代码签名、公证、未签名发布标记和 RC 验证，请参阅[发布与签名](docs/release.md)。
 
 ### 隐私与安全
 
@@ -221,7 +221,7 @@ The desktop updater:
 - never loads remote adapter scripts.
 
 See [Release & Signing](docs/release.md) for key generation, code signing,
-notarization, and RC verification.
+notarization, unsigned-release labeling, and RC verification.
 
 ## Privacy and security
 
