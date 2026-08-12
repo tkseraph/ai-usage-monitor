@@ -4,13 +4,13 @@ import type { AuthorizationConnection, Capability } from '../types';
 
 const capabilities: Capability[] = [
   {
-    id: 'alibaba.qwen.coding_usage',
+    id: 'alibaba.coding_plan.usage',
     provider: 'alibaba',
     monitorType: 'coding',
-    products: ['Qwen Code'],
-    status: 'disabled',
-    acceptedScopes: ['alibaba.qwen.oauth'],
-    sourceLabel: 'No read-only quota source',
+    products: ['Alibaba Coding Plan'],
+    status: 'experimental',
+    acceptedScopes: ['alibaba.coding_plan.console_session'],
+    sourceLabel: 'Experimental Console RPC',
   },
   {
     id: 'alibaba.bss.account_balance',
@@ -40,9 +40,9 @@ function connection(overrides: Partial<AuthorizationConnection>): AuthorizationC
 }
 
 describe('capabilityAvailable', () => {
-  it('allows only verified native capabilities', () => {
+  it('allows verified and explicitly experimental native capabilities', () => {
     expect(capabilityAvailable(capabilities, 'alibaba', 'api', true)).toBe(true);
-    expect(capabilityAvailable(capabilities, 'alibaba', 'coding', true)).toBe(false);
+    expect(capabilityAvailable(capabilities, 'alibaba', 'coding', true)).toBe(true);
   });
 
   it('keeps browser demo navigation available without claiming native support', () => {

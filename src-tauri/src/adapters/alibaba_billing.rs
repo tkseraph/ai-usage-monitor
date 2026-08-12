@@ -48,6 +48,14 @@ impl AlibabaBalanceAdapter {
 
 #[async_trait]
 impl ProviderAdapter for AlibabaBalanceAdapter {
+    fn strategy_id(&self) -> &'static str {
+        "alibaba.bss.balance"
+    }
+
+    fn strategy_kind(&self) -> &'static str {
+        "official_api"
+    }
+
     fn supports(&self, monitor: &Monitor) -> bool {
         monitor.provider == ProviderId::Alibaba && monitor.monitor_type == MonitorType::Api
     }

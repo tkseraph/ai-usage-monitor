@@ -24,6 +24,14 @@ impl GlmCodingAdapter {
 
 #[async_trait]
 impl ProviderAdapter for GlmCodingAdapter {
+    fn strategy_id(&self) -> &'static str {
+        "zhipu.glm.coding_usage"
+    }
+
+    fn strategy_kind(&self) -> &'static str {
+        "api_token"
+    }
+
     fn supports(&self, monitor: &Monitor) -> bool {
         monitor.provider == ProviderId::Zhipu && monitor.monitor_type == MonitorType::Coding
     }
@@ -186,6 +194,11 @@ fn parse_limit(value: &Value, index: usize) -> Option<UsageWindow> {
         unit,
         reset_at,
         estimated_reset: Some(false),
+        window_duration_seconds: match unit_code {
+            Some(3) => Some(5 * 60 * 60),
+            Some(6) => Some(7 * 24 * 60 * 60),
+            _ => None,
+        },
     })
 }
 
@@ -234,6 +247,7 @@ mod tests {
         assert_eq!(window.used_percent, Some(37.5));
         assert_eq!(window.remaining_percent, Some(62.5));
         assert_eq!(window.remaining, Some(62_500.0));
+        assert_eq!(window.window_duration_seconds, Some(5 * 60 * 60));
         assert!(window.reset_at.is_some());
     }
 

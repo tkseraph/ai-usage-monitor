@@ -36,7 +36,7 @@ export const isTauriRuntime = () => '__TAURI_INTERNALS__' in window;
 const DEMO_CAPABILITIES: Capability[] = [
   { id: 'openai.codex.usage', provider: 'openai', monitorType: 'coding', products: ['Codex'], status: 'verified', acceptedScopes: ['openai.codex.oauth'], sourceLabel: 'Codex CLI / CLIProxyAPI OAuth' },
   { id: 'openai.organization.costs', provider: 'openai', monitorType: 'api', products: ['OpenAI API'], status: 'verified', acceptedScopes: ['openai.admin_api_key'], sourceLabel: 'OpenAI organization costs (Admin API key)' },
-  { id: 'alibaba.qwen.coding_usage', provider: 'alibaba', monitorType: 'coding', products: ['Qwen Code'], status: 'disabled', acceptedScopes: ['alibaba.qwen.oauth'], sourceLabel: 'Qwen Code quota source unavailable' },
+  { id: 'alibaba.coding_plan.usage', provider: 'alibaba', monitorType: 'coding', products: ['Alibaba Coding Plan'], status: 'experimental', acceptedScopes: ['alibaba.coding_plan.console_session'], sourceLabel: 'Alibaba Coding Plan Console RPC · experimental' },
   { id: 'alibaba.bss.account_balance', provider: 'alibaba', monitorType: 'api', products: ['Alibaba Cloud account balance', 'Model Studio / DashScope'], status: 'verified', acceptedScopes: ['alibaba.bss.access_key'], sourceLabel: 'Alibaba Cloud BSS QueryAccountBalance API' },
   { id: 'zhipu.glm.coding_usage', provider: 'zhipu', monitorType: 'coding', products: ['GLM Coding Plan'], status: 'verified', acceptedScopes: ['zhipu.glm.api_key'], sourceLabel: 'GLM Coding Plan' },
   { id: 'zhipu.api.balance', provider: 'zhipu', monitorType: 'api', products: ['BigModel API'], status: 'disabled', acceptedScopes: ['zhipu.glm.api_key'], sourceLabel: 'Zhipu account balance contract pending verification' },

@@ -7,7 +7,7 @@ export const PROVIDERS: ProviderDefinition[] = [
   },
   {
     id: 'alibaba', name: 'Alibaba Cloud', nameZh: '阿里云', short: 'QW', accent: '#a78bfa', tint: '#3a2f5c',
-    codingProducts: ['Qwen Code'], apiProducts: ['Model Studio / DashScope'],
+    codingProducts: ['Alibaba Coding Plan'], apiProducts: ['Model Studio / DashScope'],
   },
   {
     id: 'moonshot', name: 'Moonshot AI', nameZh: 'Moonshot AI', short: 'KM', accent: '#8b5cf6', tint: '#332558',

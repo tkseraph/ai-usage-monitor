@@ -23,6 +23,14 @@ impl ClaudeUsageAdapter {
 
 #[async_trait]
 impl ProviderAdapter for ClaudeUsageAdapter {
+    fn strategy_id(&self) -> &'static str {
+        "anthropic.claude.usage"
+    }
+
+    fn strategy_kind(&self) -> &'static str {
+        "oauth_api"
+    }
+
     fn supports(&self, monitor: &Monitor) -> bool {
         monitor.provider == ProviderId::Anthropic && monitor.monitor_type == MonitorType::Coding
     }
@@ -124,6 +132,13 @@ fn parse_window(data: &Value, fallback: &str, index: usize) -> Option<UsageWindo
         unit: None,
         reset_at,
         estimated_reset: Some(false),
+        window_duration_seconds: match fallback {
+            "5-hour limit" => Some(5 * 60 * 60),
+            "Weekly limit" | "Weekly all-model limit" | "Weekly Sonnet limit" => {
+                Some(7 * 24 * 60 * 60)
+            }
+            _ => None,
+        },
     })
 }
 
@@ -152,6 +167,7 @@ mod tests {
         assert_eq!(five.label, "5-hour limit");
         assert_eq!(five.used_percent, Some(40.0));
         assert_eq!(five.remaining_percent, Some(60.0));
+        assert_eq!(five.window_duration_seconds, Some(5 * 60 * 60));
         assert_eq!(five.reset_at.as_deref(), Some("2026-08-08T15:00:00Z"));
     }
 

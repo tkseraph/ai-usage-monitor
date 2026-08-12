@@ -24,7 +24,9 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
 }) {
   const { t, locale } = useI18n();
   const alibabaBssRequired = monitor.provider === 'alibaba' && monitor.monitorType === 'api';
-  const [credentialMode, setCredentialMode] = useState<CredentialMode>(alibabaBssRequired ? 'manual' : 'detected');
+  const alibabaCodingPlanRequired = monitor.provider === 'alibaba' && monitor.monitorType === 'coding';
+  const manualOnly = alibabaBssRequired || alibabaCodingPlanRequired;
+  const [credentialMode, setCredentialMode] = useState<CredentialMode>(manualOnly ? 'manual' : 'detected');
   const [candidates, setCandidates] = useState<CredentialCandidate[]>([]);
   const [selectedCandidate, setSelectedCandidate] = useState('');
   const [detecting, setDetecting] = useState(true);
@@ -33,12 +35,15 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
       ? 'admin_api_key'
       : alibabaBssRequired
         ? 'access_key_pair'
-        : 'api_key',
+        : alibabaCodingPlanRequired
+          ? 'alibaba_console_session'
+          : 'api_key',
   );
   const [manualValue, setManualValue] = useState('');
   const [accessKeyId, setAccessKeyId] = useState('');
   const [accessKeySecret, setAccessKeySecret] = useState('');
   const [alibabaRegion, setAlibabaRegion] = useState('cn-hangzhou');
+  const [alibabaConsoleRegion, setAlibabaConsoleRegion] = useState('intl');
   const [oauthCapabilities, setOauthCapabilities] = useState<OAuthCapability[]>([]);
   const [allCapabilities, setAllCapabilities] = useState<Capability[]>([]);
   const [switchConnectionId, setSwitchConnectionId] = useState('');
@@ -64,8 +69,12 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
     : candidates, [candidates, credentialMode]);
   const manualCredentialValid = alibabaBssRequired
     ? accessKeyId.trim().length >= 6 && accessKeySecret.trim().length >= 12
-    : manualValue.trim().length >= 6
-      && (!openAiAdminRequired || manualValue.trim().startsWith('sk-admin-'));
+    : alibabaCodingPlanRequired
+      ? manualValue.trim().length >= 20
+        && manualValue.includes('sec_token=')
+        && manualValue.includes('login_aliyunid_ticket=')
+      : manualValue.trim().length >= 6
+        && (!openAiAdminRequired || manualValue.trim().startsWith('sk-admin-'));
 
   useEffect(() => {
     void Promise.all([
@@ -130,7 +139,9 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
       credentialValue: credentialMode === 'manual'
         ? alibabaBssRequired
           ? JSON.stringify({ accessKeyId: accessKeyId.trim(), accessKeySecret, region: alibabaRegion })
-          : manualValue
+          : alibabaCodingPlanRequired
+            ? JSON.stringify({ cookieHeader: manualValue.trim(), region: alibabaConsoleRegion })
+            : manualValue
         : undefined,
       credentialPath: credentialMode !== 'manual' ? selected?.path : undefined,
     };
@@ -186,10 +197,10 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
             </div>
           )}
 
-          <div className={`credential-mode-tabs${oauthCapabilities.length > 0 ? ' credential-mode-tabs--three' : ''}`}>
-            <button className={credentialMode === 'detected' ? 'is-active' : ''} disabled={alibabaBssRequired} onClick={() => chooseMode('detected')}><Search size={16} />{t('detectLocal')}</button>
+          <div className={`credential-mode-tabs${oauthCapabilities.length > 0 && !manualOnly ? ' credential-mode-tabs--three' : ''}`}>
+            <button className={credentialMode === 'detected' ? 'is-active' : ''} disabled={manualOnly} onClick={() => chooseMode('detected')}><Search size={16} />{t('detectLocal')}</button>
             <button className={credentialMode === 'manual' ? 'is-active' : ''} onClick={() => chooseMode('manual')}><KeyRound size={16} />{t('manualInput')}</button>
-            {oauthCapabilities.length > 0 && <button className={credentialMode === 'oauth_cli' ? 'is-active' : ''} onClick={() => chooseMode('oauth_cli')}><LogIn size={16} />OAuth</button>}
+            {oauthCapabilities.length > 0 && !manualOnly && <button className={credentialMode === 'oauth_cli' ? 'is-active' : ''} onClick={() => chooseMode('oauth_cli')}><LogIn size={16} />OAuth</button>}
           </div>
 
           {credentialMode === 'detected' && (
@@ -218,11 +229,19 @@ export function ReauthorizeModal({ monitor, connections, onClose, onReauthorized
                   ? locale === 'zh-CN'
                     ? '请使用仅授予只读账单权限的 RAM AccessKey。DashScope API Key 不能读取阿里云账户余额。'
                     : 'Use a RAM AccessKey restricted to read-only billing access. A DashScope API key cannot read Alibaba Cloud account balance.'
-                  : t('manualHint')}</p>
+                  : alibabaCodingPlanRequired
+                    ? locale === 'zh-CN'
+                      ? '实验功能：粘贴 Coding Plan 控制台请求中的完整 Cookie Header。不会扫描浏览器或复用 Qwen OAuth。'
+                      : 'Experimental: paste the full Cookie header from a Coding Plan console request. Browser scanning and Qwen OAuth reuse are disabled.'
+                    : t('manualHint')}</p>
               {alibabaBssRequired ? <>
                 <label><span>AccessKey ID</span><input type="password" autoComplete="off" value={accessKeyId} onChange={(event) => setAccessKeyId(event.target.value)} placeholder="LTAI…" /></label>
                 <label><span>AccessKey Secret</span><input type="password" autoComplete="off" value={accessKeySecret} onChange={(event) => setAccessKeySecret(event.target.value)} placeholder="••••••••••••••••" /></label>
                 <label><span>{locale === 'zh-CN' ? '账户区域' : 'Account region'}</span><select value={alibabaRegion} onChange={(event) => setAlibabaRegion(event.target.value)}><option value="cn-hangzhou">{locale === 'zh-CN' ? '中国站' : 'Alibaba Cloud China'}</option><option value="ap-southeast-1">{locale === 'zh-CN' ? '国际站' : 'Alibaba Cloud International'}</option></select></label>
+              </> : alibabaCodingPlanRequired ? <>
+                <label><span>{locale === 'zh-CN' ? '控制台区域' : 'Console region'}</span><select value={alibabaConsoleRegion} onChange={(event) => setAlibabaConsoleRegion(event.target.value)}><option value="intl">{locale === 'zh-CN' ? '国际站（Model Studio）' : 'International (Model Studio)'}</option><option value="cn">{locale === 'zh-CN' ? '中国站（百炼）' : 'China mainland (Bailian)'}</option></select></label>
+                <label><span>Cookie Header</span><textarea autoComplete="off" spellCheck={false} rows={5} value={manualValue} onChange={(event) => setManualValue(event.target.value)} placeholder="Cookie: login_aliyunid_ticket=…; login_aliyunid_pk=…; sec_token=…" /></label>
+                {manualValue.length > 0 && !manualCredentialValid && <div className="form-error">{locale === 'zh-CN' ? 'Cookie 必须包含 login_aliyunid_ticket、账号 Cookie 和 sec_token。' : 'The Cookie must contain login_aliyunid_ticket, an account cookie, and sec_token.'}</div>}
               </> : <>
                 <label><span>{locale === 'zh-CN' ? '凭证类型' : 'Credential type'}</span><select value={credentialKind} onChange={(event) => setCredentialKind(event.target.value)}>{openAiAdminRequired
                   ? <option value="admin_api_key">OpenAI Admin API Key (sk-admin-…)</option>

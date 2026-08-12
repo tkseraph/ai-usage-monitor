@@ -143,19 +143,6 @@ const GOOGLE: DelegatedCliDefinition = DelegatedCliDefinition {
     absolute_candidates: &["/opt/homebrew/bin/gemini", "/usr/local/bin/gemini"],
 };
 
-const ALIBABA: DelegatedCliDefinition = DelegatedCliDefinition {
-    cli_name: "Qwen Code",
-    label: "OAuth through Qwen Code",
-    description: "Qwen Code currently requires its own interactive terminal sign-in. Complete that official flow, then return here and rescan the credential metadata.",
-    executable_name: "qwen",
-    args: &[],
-    flow: DelegatedCliOAuthFlow::Interactive,
-    launch_supported: false,
-    allowed_hosts: &["qwen.ai", "aliyun.com"],
-    home_candidates: &[".local/bin/qwen", ".npm-global/bin/qwen"],
-    absolute_candidates: &["/opt/homebrew/bin/qwen", "/usr/local/bin/qwen"],
-};
-
 const MOONSHOT: DelegatedCliDefinition = DelegatedCliDefinition {
     cli_name: "Kimi CLI",
     label: "Authorization link through Kimi CLI",
@@ -180,7 +167,7 @@ pub fn definition(
         ProviderId::Openai => Some(&OPENAI),
         ProviderId::Anthropic => Some(&ANTHROPIC),
         ProviderId::Google => Some(&GOOGLE),
-        ProviderId::Alibaba => Some(&ALIBABA),
+        ProviderId::Alibaba => None,
         ProviderId::Moonshot => Some(&MOONSHOT),
         ProviderId::Zhipu | ProviderId::Deepseek => None,
     }
@@ -1146,11 +1133,7 @@ mod tests {
                 .map(|definition| definition.launch_supported),
             Some(false)
         );
-        assert_eq!(
-            definition(ProviderId::Alibaba, MonitorType::Coding)
-                .map(|definition| definition.launch_supported),
-            Some(false)
-        );
+        assert!(definition(ProviderId::Alibaba, MonitorType::Coding).is_none());
         assert!(definition(ProviderId::Deepseek, MonitorType::Coding).is_none());
         assert!(definition(ProviderId::Openai, MonitorType::Api).is_none());
     }

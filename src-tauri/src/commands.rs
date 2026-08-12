@@ -20,8 +20,8 @@ use crate::{
         BackupExportResult, BackupImportResult, BackupMonitor, BillingMode, ConnectionMethod,
         ConnectionRecord, ConnectionStatus, CreateMonitorInput, CredentialCandidate,
         DiagnosticExportResult, HistoryPoint, Monitor, MonitorRecord, MonitorStatus, MonitorType,
-        OAuthCapability, ProviderId, ReauthorizeMonitorInput, SetAlertRuleInput, SourceKind,
-        SwitchMonitorConnectionInput,
+        OAuthCapability, ProviderId, ReauthorizeMonitorInput, SetAlertRuleInput, SourceAttempt,
+        SourceKind, SwitchMonitorConnectionInput,
     },
     refresh::{refresh_monitor_after_authorization, refresh_monitor_inner, refresh_monitor_manual},
     state::AppState,
@@ -75,6 +75,7 @@ struct DiagnosticMonitor {
     monitor_type: MonitorType,
     status: MonitorStatus,
     source_kind: SourceKind,
+    source_attempts: Vec<SourceAttempt>,
     connection_status: ConnectionStatus,
     credential_mode: String,
     consecutive_failures: u32,
@@ -390,6 +391,7 @@ pub async fn create_monitor(
     mut input: CreateMonitorInput,
 ) -> Result<Monitor, String> {
     validate_create_input(&input)?;
+    let reusing_connection = input.connection_id.is_some();
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     let mut created_secret_key: Option<String> = None;
@@ -494,6 +496,22 @@ pub async fn create_monitor(
             }
         };
 
+    if !reusing_connection {
+        let method = ConnectionMethod::parse(&credential_mode)
+            .ok_or_else(|| "Unsupported authorization connection method".to_string())?;
+        if let Err(error) = ensure_credential_kind_compatible(
+            input.provider,
+            input.monitor_type,
+            method,
+            &credential_kind,
+        ) {
+            if let Some(key) = created_secret_key.as_deref() {
+                let _ = state.credentials.delete_manual(key);
+            }
+            return Err(error);
+        }
+    }
+
     let monitor = Monitor {
         id: id.clone(),
         provider: input.provider,
@@ -515,6 +533,7 @@ pub async fn create_monitor(
         status: MonitorStatus::Error,
         source_kind: SourceKind::Local,
         source_label: "Local credential · pending validation".into(),
+        source_attempts: Vec::new(),
         last_success_at: None,
         last_attempt_at: None,
         next_retry_at: None,
@@ -571,6 +590,7 @@ pub async fn reauthorize_monitor(
                 "admin_api_key",
                 "access_token",
                 "session",
+                "alibaba_console_session",
                 "access_key_pair",
             ]
             .contains(&input.credential_kind.as_str())
@@ -586,6 +606,15 @@ pub async fn reauthorize_monitor(
                 record.monitor.monitor_type,
                 &input.credential_kind,
                 &secret,
+            ) {
+                secret.zeroize();
+                return Err(error);
+            }
+            if let Err(error) = ensure_credential_kind_compatible(
+                record.monitor.provider,
+                record.monitor.monitor_type,
+                ConnectionMethod::Manual,
+                &input.credential_kind,
             ) {
                 secret.zeroize();
                 return Err(error);
@@ -648,6 +677,12 @@ pub async fn reauthorize_monitor(
             } else {
                 ConnectionMethod::DetectedCli
             };
+            ensure_credential_kind_compatible(
+                record.monitor.provider,
+                record.monitor.monitor_type,
+                method,
+                &candidate.kind,
+            )?;
             let label = if method == ConnectionMethod::OauthCli {
                 "OAuth through official CLI"
             } else {
@@ -899,6 +934,7 @@ fn build_import_records(
                     status: MonitorStatus::AuthRequired,
                     source_kind: monitor.source_kind,
                     source_label,
+                    source_attempts: Vec::new(),
                     last_success_at: monitor.last_success_at,
                     last_attempt_at: None,
                     next_retry_at: None,
@@ -1002,6 +1038,7 @@ fn build_diagnostic_bundle(
                 monitor_type: record.monitor.monitor_type,
                 status: record.monitor.status,
                 source_kind: record.monitor.source_kind,
+                source_attempts: record.monitor.source_attempts.clone(),
                 connection_status: record.connection_status,
                 credential_mode: record.credential_mode.clone(),
                 consecutive_failures: record.monitor.consecutive_failures,
@@ -1260,6 +1297,27 @@ fn ensure_connection_compatible(
     Ok(())
 }
 
+fn ensure_credential_kind_compatible(
+    provider: ProviderId,
+    monitor_type: MonitorType,
+    method: ConnectionMethod,
+    credential_kind: &str,
+) -> Result<(), String> {
+    let capability = crate::capabilities::capability_for(provider, monitor_type)
+        .ok_or_else(|| "This monitor has no registered capability".to_string())?;
+    let scope = crate::capabilities::infer_scope(provider, method, credential_kind).ok_or_else(|| {
+        "This credential type does not have a verified authorization scope for the selected monitor"
+            .to_string()
+    })?;
+    if !crate::capabilities::connection_scope_allowed(capability.id, scope) {
+        return Err(format!(
+            "Credential scope {scope} is not authorized for capability {}",
+            capability.id
+        ));
+    }
+    Ok(())
+}
+
 fn validate_manual_credential_for_monitor(
     provider: ProviderId,
     monitor_type: MonitorType,
@@ -1270,6 +1328,17 @@ fn validate_manual_credential_for_monitor(
         && !(provider == ProviderId::Alibaba && monitor_type == MonitorType::Api)
     {
         return Err("Alibaba Cloud AccessKey pairs cannot be used for this monitor".into());
+    }
+    if provider == ProviderId::Alibaba && monitor_type == MonitorType::Coding {
+        if credential_kind != "alibaba_console_session" {
+            return Err(
+                "Alibaba Coding Plan requires a manually supplied Console session; Qwen OAuth and DashScope API keys are not compatible"
+                    .into(),
+            );
+        }
+        return crate::adapters::alibaba_coding_plan_probe::validate_console_session_credential(
+            secret,
+        );
     }
     if provider == ProviderId::Alibaba && monitor_type == MonitorType::Api {
         if credential_kind != "access_key_pair" {
@@ -1378,6 +1447,45 @@ mod tests {
             "sk-example",
         )
         .is_ok());
+    }
+
+    #[test]
+    fn alibaba_coding_plan_accepts_only_scoped_console_sessions() {
+        let valid = serde_json::json!({
+            "cookieHeader": "login_aliyunid_ticket=fixture-ticket; login_aliyunid_pk=fixture-account; sec_token=fixture-sec",
+            "region": "intl"
+        })
+        .to_string();
+        assert!(validate_manual_credential_for_monitor(
+            ProviderId::Alibaba,
+            MonitorType::Coding,
+            "alibaba_console_session",
+            &valid,
+        )
+        .is_ok());
+        assert!(ensure_credential_kind_compatible(
+            ProviderId::Alibaba,
+            MonitorType::Coding,
+            ConnectionMethod::Manual,
+            "alibaba_console_session",
+        )
+        .is_ok());
+        assert!(validate_manual_credential_for_monitor(
+            ProviderId::Alibaba,
+            MonitorType::Coding,
+            "api_key",
+            "dashscope-key",
+        )
+        .unwrap_err()
+        .contains("not compatible"));
+        assert!(ensure_credential_kind_compatible(
+            ProviderId::Alibaba,
+            MonitorType::Coding,
+            ConnectionMethod::DetectedCli,
+            "qwen_cli",
+        )
+        .unwrap_err()
+        .contains("not authorized"));
     }
 
     #[test]
@@ -1560,6 +1668,12 @@ mod tests {
                 status: MonitorStatus::Stale,
                 source_kind: SourceKind::Official,
                 source_label: "Sensitive source label".into(),
+                source_attempts: vec![SourceAttempt {
+                    strategy_id: "openai.organization.costs".into(),
+                    kind: "official_api".into(),
+                    status: crate::models::SourceAttemptStatus::Failed,
+                    failure_category: Some("permission".into()),
+                }],
                 last_success_at: Some("2026-08-05T00:00:00Z".into()),
                 last_attempt_at: Some("2026-08-05T00:10:00Z".into()),
                 next_retry_at: Some("2026-08-05T00:40:00Z".into()),
@@ -1626,6 +1740,9 @@ mod tests {
         assert!(json.contains("stale"));
         assert!(json.contains("detected"));
         assert!(json.contains("\"connectionStatus\":\"active\""));
+        assert!(json.contains("openai.organization.costs"));
+        assert!(json.contains("official_api"));
+        assert!(json.contains("permission"));
         assert!(json.contains("\"snapshotCount\":1"));
     }
 }

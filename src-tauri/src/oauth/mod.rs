@@ -79,6 +79,7 @@ mod tests {
         );
         assert!(capabilities(ProviderId::Openai, MonitorType::Api).is_empty());
         assert!(capabilities(ProviderId::Deepseek, MonitorType::Coding).is_empty());
+        assert!(capabilities(ProviderId::Alibaba, MonitorType::Coding).is_empty());
     }
 
     #[test]

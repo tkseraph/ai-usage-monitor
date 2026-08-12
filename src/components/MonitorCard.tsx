@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
-import { Archive, CalendarClock, RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react';
+import { Archive, CalendarClock, Gauge, RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react';
 import { PROVIDER_MAP } from '../data/providers';
 import { compactNumber, formatDateTime, formatDateTimeWithZone, formatMoney, formatNumber, formatRelative, isoTitle } from '../lib/format';
 import { useI18n } from '../lib/i18n';
+import { computeUsagePace } from '../lib/pace';
 import type { Monitor, UsageWindow } from '../types';
 import { ProgressBar, ProviderMark, SourceBadge, StatusBadge, Switch } from './Primitives';
 
@@ -27,6 +28,18 @@ export function urgentResetCreditIndex(
     if (!urgent || expiresAtMs < urgent.expiresAtMs) urgent = { index, expiresAtMs };
   }
   return urgent?.index;
+}
+
+function attemptKindLabel(kind: string, zh: boolean): string {
+  const labels: Record<string, [string, string]> = {
+    oauth_api: ['OAuth 接口', 'OAuth API'],
+    official_api: ['官方接口', 'Official API'],
+    console_session: ['控制台会话', 'Console session'],
+    api_token: ['API Token', 'API token'],
+    access_token_api: ['Access Token 接口', 'Access-token API'],
+    local_probe: ['本地探测', 'Local probe'],
+  };
+  return labels[kind]?.[zh ? 0 : 1] ?? kind;
 }
 
 function ResetCredits({ count, expiries }: { count: number; expiries: string[] | undefined }) {
@@ -76,14 +89,28 @@ function ResetCredits({ count, expiries }: { count: number; expiries: string[] |
   );
 }
 
-function UsageWindowRow({ window }: { window: UsageWindow }) {
+function UsageWindowRow({ window, showPace = true }: { window: UsageWindow; showPace?: boolean }) {
   const { t, locale } = useI18n();
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const calculated = window.total && window.remaining !== undefined ? (window.remaining / window.total) * 100 : undefined;
   const remainingPercent = window.remainingPercent ?? calculated;
   const usedPercent = window.usedPercent ?? (remainingPercent !== undefined ? 100 - remainingPercent : undefined);
   const amount = window.remaining !== undefined
     ? `${compactNumber(window.remaining, locale)}${window.unit ? ` ${window.unit}` : ''}`
     : null;
+  const pace = showPace ? computeUsagePace({ ...window, usedPercent }, nowMs) : undefined;
+
+  useEffect(() => {
+    if (!showPace || !window.windowDurationSeconds || !window.resetAt) return undefined;
+    const timer = globalThis.window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => globalThis.window.clearInterval(timer);
+  }, [showPace, window.resetAt, window.windowDurationSeconds]);
+
+  const paceDetail = pace?.exhaustsAtMs !== undefined
+    ? `${t('paceMayExhaust')} ${formatRelative(new Date(pace.exhaustsAtMs).toISOString(), locale)}${locale === 'zh-CN' ? ` ${t('paceExhaustSuffix')}` : ''}`
+    : pace?.willLastToReset
+      ? t('paceLastsToReset')
+      : undefined;
 
   return (
     <div className="usage-window">
@@ -107,6 +134,18 @@ function UsageWindowRow({ window }: { window: UsageWindow }) {
           </span>
         )}
       </div>
+      {pace && (
+        <div className={clsx('usage-pace', `usage-pace--${pace.state}`)}>
+          <Gauge size={13} />
+          <span>{t('estimatedPace')}</span>
+          <strong>{pace.state === 'over'
+            ? `${Math.round(Math.abs(pace.deltaPercent))}pp ${t('paceOver')}`
+            : pace.state === 'under'
+              ? `${Math.round(Math.abs(pace.deltaPercent))}pp ${t('paceUnder')}`
+              : t('paceOnTrack')}</strong>
+          {paceDetail && <small>{paceDetail}</small>}
+        </div>
+      )}
     </div>
   );
 }
@@ -165,7 +204,7 @@ function ApiSummary({ monitor }: { monitor: Monitor }) {
   }
 
   if (mode === 'free_tier' && monitor.usageWindows.length) {
-    return <div className="usage-stack">{monitor.usageWindows.map((window) => <UsageWindowRow key={window.id} window={window} />)}</div>;
+    return <div className="usage-stack">{monitor.usageWindows.map((window) => <UsageWindowRow key={window.id} window={window} showPace={monitor.status === 'healthy'} />)}</div>;
   }
 
   return (
@@ -226,7 +265,7 @@ export function MonitorCard({ monitor, refreshing, onRefresh, onToggleAutoRefres
         )}
         {monitor.monitorType === 'coding'
           ? monitor.usageWindows.length
-            ? <div className="usage-stack">{monitor.usageWindows.map((window) => <UsageWindowRow key={window.id} window={window} />)}</div>
+            ? <div className="usage-stack">{monitor.usageWindows.map((window) => <UsageWindowRow key={window.id} window={window} showPace={monitor.status === 'healthy'} />)}</div>
             : <div className="empty-metric">{t('providerNotSupplied')}</div>
           : <ApiSummary monitor={monitor} />}
       </div>
@@ -234,6 +273,20 @@ export function MonitorCard({ monitor, refreshing, onRefresh, onToggleAutoRefres
       <div className="monitor-card__provenance">
         <SourceBadge kind={monitor.sourceKind} label={monitor.sourceLabel} />
         <span title={monitor.sourceLabel}>{monitor.sourceLabel}</span>
+        {monitor.sourceAttempts && monitor.sourceAttempts.length > 0 && (
+          <div className="source-attempts" aria-label={t('sourceAttempts')}>
+            <span>{t('sourceAttempts')}</span>
+            {monitor.sourceAttempts.map((attempt, index) => (
+              <span
+                className={clsx('source-attempt', `source-attempt--${attempt.status}`)}
+                key={`${attempt.strategyId}-${index}`}
+                title={`${attempt.strategyId}${attempt.failureCategory ? ` · ${attempt.failureCategory}` : ''}`}
+              >
+                {attemptKindLabel(attempt.kind, locale === 'zh-CN')}
+              </span>
+            ))}
+          </div>
+        )}
         <span className="dot-separator">•</span>
         <span>{t('lastUpdated')} {formatRelative(monitor.lastSuccessAt, locale)}</span>
       </div>

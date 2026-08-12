@@ -44,6 +44,14 @@ impl CodexUsageAdapter {
 
 #[async_trait]
 impl ProviderAdapter for CodexUsageAdapter {
+    fn strategy_id(&self) -> &'static str {
+        "openai.codex.oauth_usage"
+    }
+
+    fn strategy_kind(&self) -> &'static str {
+        "oauth_api"
+    }
+
     fn supports(&self, monitor: &Monitor) -> bool {
         monitor.provider == ProviderId::Openai && monitor.monitor_type == MonitorType::Coding
     }
@@ -173,6 +181,9 @@ fn parse_window(value: &Value, fallback: &str, index: usize) -> Option<UsageWind
         unit: None,
         reset_at,
         estimated_reset: Some(false),
+        window_duration_seconds: seconds
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .map(|value| value.round() as u64),
     })
 }
 
@@ -240,6 +251,7 @@ mod tests {
         let window = parse_window(&data, "Primary", 0).unwrap();
         assert_eq!(window.label, "5-hour limit");
         assert_eq!(window.remaining_percent, Some(75.5));
+        assert_eq!(window.window_duration_seconds, Some(18_000));
         assert!(window.reset_at.is_some());
     }
 

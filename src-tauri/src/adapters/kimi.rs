@@ -23,6 +23,14 @@ impl KimiCodingAdapter {
 
 #[async_trait]
 impl ProviderAdapter for KimiCodingAdapter {
+    fn strategy_id(&self) -> &'static str {
+        "moonshot.kimi.coding_usage"
+    }
+
+    fn strategy_kind(&self) -> &'static str {
+        "access_token_api"
+    }
+
     fn supports(&self, monitor: &Monitor) -> bool {
         monitor.provider == ProviderId::Moonshot && monitor.monitor_type == MonitorType::Coding
     }
@@ -188,7 +196,41 @@ fn parse_window(
         unit: data.get("unit").and_then(Value::as_str).map(str::to_owned),
         reset_at: reset,
         estimated_reset: estimated,
+        window_duration_seconds: parse_window_duration_seconds(data, container),
     })
+}
+
+fn parse_window_duration_seconds(data: &Value, container: &Value) -> Option<u64> {
+    let nested = container.get("window").filter(|value| value.is_object());
+    let duration = nested
+        .and_then(|value| value.get("duration").and_then(number))
+        .or_else(|| data.get("duration").and_then(number))
+        .or_else(|| container.get("duration").and_then(number))?;
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    let unit = nested
+        .and_then(|value| value.get("timeUnit").or_else(|| value.get("time_unit")))
+        .or_else(|| data.get("timeUnit"))
+        .or_else(|| data.get("time_unit"))
+        .or_else(|| container.get("timeUnit"))
+        .or_else(|| container.get("time_unit"))
+        .and_then(Value::as_str)?
+        .to_ascii_uppercase();
+    let multiplier = if unit.contains("SECOND") {
+        1.0
+    } else if unit.contains("MINUTE") {
+        60.0
+    } else if unit.contains("HOUR") {
+        60.0 * 60.0
+    } else if unit.contains("DAY") {
+        24.0 * 60.0 * 60.0
+    } else {
+        return None;
+    };
+    let seconds = duration * multiplier;
+    (seconds.is_finite() && seconds > 0.0 && seconds <= u64::MAX as f64)
+        .then_some(seconds.round() as u64)
 }
 
 fn limit_label(item: &Value, detail: &Value, window: Option<&Value>, index: usize) -> String {
@@ -310,6 +352,10 @@ mod tests {
         assert_eq!(
             limit_label(&daily, &daily, daily.get("window"), 0),
             "7-day limit"
+        );
+        assert_eq!(
+            parse_window_duration_seconds(&daily, &daily),
+            Some(7 * 24 * 60 * 60)
         );
     }
 }

@@ -29,7 +29,7 @@ enough.
 | Provider | Coding Plan | API billing / balance |
 | --- | --- | --- |
 | OpenAI | Codex usage — verified | Organization costs — verified; requires an owner-created `sk-admin-…` key |
-| Alibaba Cloud | Qwen Code target retained, but disabled: official CLI exposes no independent read-only current-quota call | Alibaba Cloud BSS account balance — verified; requires a read-only RAM AccessKey pair, not a DashScope API key |
+| Alibaba Cloud | Alibaba Coding Plan Console — experimental; requires an explicitly pasted Console Cookie stored in the OS credential vault, with no browser scanning or Qwen OAuth reuse | Alibaba Cloud BSS account balance — verified; requires a read-only RAM AccessKey pair, not a DashScope API key |
 | Zhipu AI | GLM Coding Plan — verified | Target retained, but disabled until the account-balance response contract is validated with a sanitized fixture |
 | Moonshot AI | Kimi Coding — verified | Moonshot API balance — verified |
 | DeepSeek | No distinct queryable Coding Plan | DeepSeek API balance — verified |

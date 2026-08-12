@@ -26,12 +26,13 @@ pub struct Capability {
 #[serde(rename_all = "lowercase")]
 pub enum CapabilityStatus {
     Verified,
+    Experimental,
     Disabled,
 }
 
 impl CapabilityStatus {
     pub fn is_enabled(self) -> bool {
-        matches!(self, Self::Verified)
+        matches!(self, Self::Verified | Self::Experimental)
     }
 }
 
@@ -42,6 +43,7 @@ pub mod scope {
     pub const OPENAI_CODEX_OAUTH: &str = "openai.codex.oauth";
     pub const OPENAI_ADMIN_API_KEY: &str = "openai.admin_api_key";
     pub const ALIBABA_QWEN_OAUTH: &str = "alibaba.qwen.oauth";
+    pub const ALIBABA_CODING_PLAN_CONSOLE_SESSION: &str = "alibaba.coding_plan.console_session";
     pub const ALIBABA_BSS_ACCESS_KEY: &str = "alibaba.bss.access_key";
     pub const ZHIPU_GLM_API_KEY: &str = "zhipu.glm.api_key";
     pub const MOONSHOT_KIMI_ACCESS_TOKEN: &str = "moonshot.kimi.access_token";
@@ -75,17 +77,16 @@ pub const CAPABILITIES: &[Capability] = &[
         source_label: "OpenAI organization costs (Admin API key)",
     },
     Capability {
-        id: "alibaba.qwen.coding_usage",
+        id: "alibaba.coding_plan.usage",
         provider: ProviderId::Alibaba,
         monitor_type: MonitorType::Coding,
-        products: &["Qwen Code"],
-        // The official Qwen Code OAuth token can call model-completion APIs,
-        // but the CLI exposes no independent read-only current-quota endpoint.
-        // A model request would consume quota, so this stays disabled rather
-        // than fabricating usage or probing through a billable request.
-        status: CapabilityStatus::Disabled,
-        accepted_scopes: &[ALIBABA_QWEN_OAUTH],
-        source_label: "Qwen Code quota source unavailable",
+        products: &["Alibaba Coding Plan"],
+        // This uses a user-supplied Alibaba Console session against a non-public,
+        // read-only quota RPC. It is intentionally experimental: no browser
+        // scanning, Qwen OAuth reuse, or model request is allowed.
+        status: CapabilityStatus::Experimental,
+        accepted_scopes: &[ALIBABA_CODING_PLAN_CONSOLE_SESSION],
+        source_label: "Alibaba Coding Plan Console RPC · experimental",
     },
     Capability {
         id: "alibaba.bss.account_balance",
@@ -201,7 +202,13 @@ pub fn capability_for(
 }
 
 pub fn capability_by_id(id: &str) -> Option<&'static Capability> {
-    CAPABILITIES.iter().find(|cap| cap.id == id)
+    let resolved = match id {
+        // Compatibility alias for credential-free backups or databases created
+        // while the Alibaba coding capability was still a disabled Qwen placeholder.
+        "alibaba.qwen.coding_usage" => "alibaba.coding_plan.usage",
+        other => other,
+    };
+    CAPABILITIES.iter().find(|cap| cap.id == resolved)
 }
 
 /// Whether a (provider, monitor_type) can be created in this build.
@@ -268,6 +275,10 @@ pub fn infer_scope(
         },
         ProviderId::Alibaba => match kind {
             "qwen_cli" | "oauth_token_bundle_v1" => ALIBABA_QWEN_OAUTH,
+            "alibaba_console_session" if method == ConnectionMethod::Manual => {
+                ALIBABA_CODING_PLAN_CONSOLE_SESSION
+            }
+            "alibaba_console_session" => return None,
             "access_key_pair" => ALIBABA_BSS_ACCESS_KEY,
             // A DashScope API key can invoke models but cannot query the BSS
             // account balance, so never promote it to billing scope.
@@ -368,7 +379,30 @@ mod tests {
             ALIBABA_BSS_ACCESS_KEY
         ));
         assert!(!connection_scope_allowed(
-            "alibaba.qwen.coding_usage",
+            "alibaba.coding_plan.usage",
+            ALIBABA_BSS_ACCESS_KEY
+        ));
+    }
+
+    #[test]
+    fn alibaba_console_session_is_isolated_from_qwen_oauth_and_bss() {
+        let capability = capability_for(ProviderId::Alibaba, MonitorType::Coding).unwrap();
+        assert_eq!(capability.status, CapabilityStatus::Experimental);
+        assert_eq!(
+            infer_scope(
+                ProviderId::Alibaba,
+                ConnectionMethod::Manual,
+                "alibaba_console_session"
+            ),
+            Some(ALIBABA_CODING_PLAN_CONSOLE_SESSION)
+        );
+        assert!(connection_scope_allowed(
+            capability.id,
+            ALIBABA_CODING_PLAN_CONSOLE_SESSION
+        ));
+        assert!(!connection_scope_allowed(capability.id, ALIBABA_QWEN_OAUTH));
+        assert!(!connection_scope_allowed(
+            capability.id,
             ALIBABA_BSS_ACCESS_KEY
         ));
     }

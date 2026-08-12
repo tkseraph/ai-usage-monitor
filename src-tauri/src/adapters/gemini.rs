@@ -26,6 +26,14 @@ impl GeminiCodeAssistAdapter {
 
 #[async_trait]
 impl ProviderAdapter for GeminiCodeAssistAdapter {
+    fn strategy_id(&self) -> &'static str {
+        "google.gemini.code_assist"
+    }
+
+    fn strategy_kind(&self) -> &'static str {
+        "oauth_api"
+    }
+
     fn supports(&self, monitor: &Monitor) -> bool {
         monitor.provider == ProviderId::Google && monitor.monitor_type == MonitorType::Coding
     }
@@ -144,6 +152,7 @@ fn parse_snapshot(
                 .filter(|value| DateTime::parse_from_rfc3339(value).is_ok())
                 .map(str::to_owned),
             estimated_reset: Some(false),
+            window_duration_seconds: None,
         });
     }
     if windows.is_empty() {

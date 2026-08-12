@@ -26,6 +26,14 @@ impl DeepSeekBalanceAdapter {
 
 #[async_trait]
 impl ProviderAdapter for DeepSeekBalanceAdapter {
+    fn strategy_id(&self) -> &'static str {
+        "deepseek.api.balance"
+    }
+
+    fn strategy_kind(&self) -> &'static str {
+        "official_api"
+    }
+
     fn supports(&self, monitor: &Monitor) -> bool {
         monitor.provider == ProviderId::Deepseek && monitor.monitor_type == MonitorType::Api
     }

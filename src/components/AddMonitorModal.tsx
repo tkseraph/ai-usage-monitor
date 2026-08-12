@@ -38,7 +38,7 @@ export function capabilityAvailable(
 ): boolean {
   return !nativeRuntime || capabilities.some((item) => item.provider === provider
     && item.monitorType === monitorType
-    && item.status === 'verified');
+    && item.status !== 'disabled');
 }
 
 export function connectionCompatible(
@@ -76,6 +76,7 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
   const [accessKeyId, setAccessKeyId] = useState('');
   const [accessKeySecret, setAccessKeySecret] = useState('');
   const [alibabaRegion, setAlibabaRegion] = useState('cn-hangzhou');
+  const [alibabaConsoleRegion, setAlibabaConsoleRegion] = useState('intl');
   const [credentialKind, setCredentialKind] = useState('api_key');
   const [accountName, setAccountName] = useState('');
   const [product, setProduct] = useState('');
@@ -96,6 +97,8 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
   const products = capability?.products ?? (monitorType === 'coding' ? definition.codingProducts : definition.apiProducts);
   const openAiAdminRequired = provider === 'openai' && monitorType === 'api';
   const alibabaBssRequired = provider === 'alibaba' && monitorType === 'api';
+  const alibabaCodingPlanRequired = provider === 'alibaba' && monitorType === 'coding';
+  const manualOnly = alibabaBssRequired || alibabaCodingPlanRequired;
   const adapterPendingLabel = locale === 'zh-CN' ? '本版本 Adapter 待验证' : 'Adapter pending verification in this build';
   const codingUnavailableLabel = provider === 'alibaba'
     ? locale === 'zh-CN'
@@ -130,16 +133,26 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
     : candidates, [candidates, credentialMode]);
   const manualCredentialValid = alibabaBssRequired
     ? accessKeyId.trim().length >= 6 && accessKeySecret.trim().length >= 12
-    : manualValue.trim().length >= 6
-      && (!openAiAdminRequired || manualValue.trim().startsWith('sk-admin-'));
+    : alibabaCodingPlanRequired
+      ? manualValue.trim().length >= 20
+        && manualValue.includes('sec_token=')
+        && manualValue.includes('login_aliyunid_ticket=')
+      : manualValue.trim().length >= 6
+        && (!openAiAdminRequired || manualValue.trim().startsWith('sk-admin-'));
 
   useEffect(() => {
     setProduct(products[0] ?? '');
   }, [provider, monitorType]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    setCredentialKind(openAiAdminRequired ? 'admin_api_key' : alibabaBssRequired ? 'access_key_pair' : 'api_key');
-  }, [alibabaBssRequired, openAiAdminRequired]);
+    setCredentialKind(openAiAdminRequired
+      ? 'admin_api_key'
+      : alibabaBssRequired
+        ? 'access_key_pair'
+        : alibabaCodingPlanRequired
+          ? 'alibaba_console_session'
+          : 'api_key');
+  }, [alibabaBssRequired, alibabaCodingPlanRequired, openAiAdminRequired]);
 
   useEffect(() => {
     let active = true;
@@ -152,7 +165,7 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
   useEffect(() => {
     let active = true;
     setConnectionId('');
-    setCredentialMode(alibabaBssRequired ? 'manual' : 'detected');
+    setCredentialMode(manualOnly ? 'manual' : 'detected');
     setOauthCapabilities([]);
     setSelectedCandidate('');
     setCandidates([]);
@@ -226,7 +239,9 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
       credentialValue: !connectionId && credentialMode === 'manual'
         ? alibabaBssRequired
           ? JSON.stringify({ accessKeyId: accessKeyId.trim(), accessKeySecret, region: alibabaRegion })
-          : manualValue
+          : alibabaCodingPlanRequired
+            ? JSON.stringify({ cookieHeader: manualValue.trim(), region: alibabaConsoleRegion })
+            : manualValue
         : undefined,
       credentialPath: !connectionId && credentialMode !== 'manual' ? selected?.path : undefined,
     };
@@ -283,7 +298,7 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
             <div className="type-picker">
               <button className={monitorType === 'coding' ? 'is-selected' : ''} disabled={!definition.codingProducts.length || !codingAvailable} onClick={() => setMonitorType('coding')}>
                 <span className="type-picker__icon"><Code2 size={23} /></span>
-                <span><strong>{t('coding')}</strong><small>{definition.codingProducts.length ? `${definition.codingProducts.join(' · ')}${!codingAvailable ? ` · ${codingUnavailableLabel}` : ''}` : locale === 'zh-CN' ? '当前没有可查询的编码订阅' : 'No queryable coding plan currently'}</small></span>
+                <span><strong>{t('coding')}{capability?.status === 'experimental' && <em className="experimental-pill">{locale === 'zh-CN' ? '实验' : 'Experimental'}</em>}</strong><small>{definition.codingProducts.length ? `${products.join(' · ')}${!codingAvailable ? ` · ${codingUnavailableLabel}` : ''}` : locale === 'zh-CN' ? '当前没有可查询的编码订阅' : 'No queryable coding plan currently'}</small></span>
                 {monitorType === 'coding' && definition.codingProducts.length > 0 && codingAvailable && <Check size={17} />}
               </button>
               <button className={monitorType === 'api' ? 'is-selected' : ''} disabled={!definition.apiProducts.length || !apiAvailable} onClick={() => setMonitorType('api')}>
@@ -307,10 +322,10 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
               )}
 
               {!connectionId && <>
-                <div className={`credential-mode-tabs${oauthCapabilities.length > 0 ? ' credential-mode-tabs--three' : ''}`}>
-                  <button className={credentialMode === 'detected' ? 'is-active' : ''} disabled={alibabaBssRequired} onClick={() => chooseMode('detected')}><Search size={16} />{t('detectLocal')}</button>
+                <div className={`credential-mode-tabs${oauthCapabilities.length > 0 && !manualOnly ? ' credential-mode-tabs--three' : ''}`}>
+                  <button className={credentialMode === 'detected' ? 'is-active' : ''} disabled={manualOnly} onClick={() => chooseMode('detected')}><Search size={16} />{t('detectLocal')}</button>
                   <button className={credentialMode === 'manual' ? 'is-active' : ''} onClick={() => chooseMode('manual')}><KeyRound size={16} />{t('manualInput')}</button>
-                  {oauthCapabilities.length > 0 && <button className={credentialMode === 'oauth_cli' ? 'is-active' : ''} onClick={() => chooseMode('oauth_cli')}><LogIn size={16} />OAuth</button>}
+                  {oauthCapabilities.length > 0 && !manualOnly && <button className={credentialMode === 'oauth_cli' ? 'is-active' : ''} onClick={() => chooseMode('oauth_cli')}><LogIn size={16} />OAuth</button>}
                 </div>
 
                 {credentialMode === 'detected' && (
@@ -339,11 +354,19 @@ export function AddMonitorModal({ initialType, connections, onClose, onCreated }
                         ? locale === 'zh-CN'
                           ? '账户余额通过阿里云官方 BSS QueryAccountBalance OpenAPI 查询。请创建只授予只读账单权限的 RAM AccessKey；DashScope API Key 无法读取账户余额。'
                           : 'Account balance uses the official Alibaba Cloud BSS QueryAccountBalance API. Use a RAM AccessKey restricted to read-only billing access; a DashScope API key cannot read account balance.'
-                        : t('manualHint')}</p>
+                        : alibabaCodingPlanRequired
+                          ? locale === 'zh-CN'
+                            ? '实验功能：粘贴阿里云 Coding Plan 控制台请求中的完整 Cookie Header。它只会存入系统钥匙串，并发送到所选区域的固定阿里云控制台域名。不会扫描浏览器，也不会复用 Qwen OAuth。'
+                            : 'Experimental: paste the full Cookie header from an Alibaba Coding Plan console request. It is stored only in the OS credential vault and sent only to the fixed console host for the selected region. Browser scanning and Qwen OAuth reuse are disabled.'
+                          : t('manualHint')}</p>
                     {alibabaBssRequired ? <>
                       <label><span>AccessKey ID</span><input type="password" autoComplete="off" value={accessKeyId} onChange={(event) => setAccessKeyId(event.target.value)} placeholder="LTAI…" /></label>
                       <label><span>AccessKey Secret</span><input type="password" autoComplete="off" value={accessKeySecret} onChange={(event) => setAccessKeySecret(event.target.value)} placeholder="••••••••••••••••" /></label>
                       <label><span>{locale === 'zh-CN' ? '账户区域' : 'Account region'}</span><select value={alibabaRegion} onChange={(event) => setAlibabaRegion(event.target.value)}><option value="cn-hangzhou">{locale === 'zh-CN' ? '中国站' : 'Alibaba Cloud China'}</option><option value="ap-southeast-1">{locale === 'zh-CN' ? '国际站' : 'Alibaba Cloud International'}</option></select></label>
+                    </> : alibabaCodingPlanRequired ? <>
+                      <label><span>{locale === 'zh-CN' ? '控制台区域' : 'Console region'}</span><select value={alibabaConsoleRegion} onChange={(event) => setAlibabaConsoleRegion(event.target.value)}><option value="intl">{locale === 'zh-CN' ? '国际站（Model Studio）' : 'International (Model Studio)'}</option><option value="cn">{locale === 'zh-CN' ? '中国站（百炼）' : 'China mainland (Bailian)'}</option></select></label>
+                      <label><span>Cookie Header</span><textarea autoComplete="off" spellCheck={false} rows={5} value={manualValue} onChange={(event) => setManualValue(event.target.value)} placeholder="Cookie: login_aliyunid_ticket=…; login_aliyunid_pk=…; sec_token=…" /></label>
+                      {manualValue.length > 0 && !manualCredentialValid && <div className="form-error">{locale === 'zh-CN' ? 'Cookie 必须包含 login_aliyunid_ticket、账号 Cookie 和 sec_token。' : 'The Cookie must contain login_aliyunid_ticket, an account cookie, and sec_token.'}</div>}
                     </> : <>
                       <label><span>{locale === 'zh-CN' ? '凭证类型' : 'Credential type'}</span><select value={credentialKind} onChange={(event) => setCredentialKind(event.target.value)}>{openAiAdminRequired
                         ? <option value="admin_api_key">OpenAI Admin API Key (sk-admin-…)</option>

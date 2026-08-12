@@ -24,6 +24,14 @@ impl OpenAICostAdapter {
 
 #[async_trait]
 impl ProviderAdapter for OpenAICostAdapter {
+    fn strategy_id(&self) -> &'static str {
+        "openai.organization.costs"
+    }
+
+    fn strategy_kind(&self) -> &'static str {
+        "official_api"
+    }
+
     fn supports(&self, monitor: &Monitor) -> bool {
         monitor.provider == ProviderId::Openai && monitor.monitor_type == MonitorType::Api
     }

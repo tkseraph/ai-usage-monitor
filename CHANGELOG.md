@@ -27,6 +27,17 @@ All notable changes to this project will be documented in this file.
   without replacing the Provider-reported total.
 - Provider data-source guides and a capability acceptance matrix covering
   authorization scope, source stability, and release evidence.
+- Test-only Codex app-server JSON-RPC probe with fixed arguments, bounded
+  process/output handling, and credential-file mutation detection.
+- Sanitized Alibaba Coding Plan Console RPC parser and manual-Cookie request
+  contract used by the explicitly experimental capability.
+- Ordered same-Connection source pipeline with persisted redacted attempt
+  diagnostics; no cross-account or cross-Connection fallback.
+- Experimental Alibaba Coding Plan Console capability with an independent scope,
+  manual Keychain/Credential Manager session storage, fixed HTTPS hosts, and a
+  one-MiB response limit.
+- Optional estimated usage-pace indicator that appears only with an exact reset,
+  explicit window duration, current utilization, and a healthy snapshot.
 
 ### Changed
 

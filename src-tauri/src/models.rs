@@ -351,6 +351,31 @@ pub struct UsageWindow {
     pub reset_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_reset: Option<bool>,
+    /// Provider-reported or contract-defined window length. Pace estimates are
+    /// hidden when this is unknown; labels are never parsed to invent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_duration_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceAttemptStatus {
+    Unavailable,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAttempt {
+    /// Stable reviewed identifier; never a URL, path, account, or credential value.
+    pub strategy_id: String,
+    /// Coarse source class such as `oauth_api`, `official_api`, or `console_session`.
+    pub kind: String,
+    pub status: SourceAttemptStatus,
+    /// Machine-readable category only. Raw Provider and process errors are excluded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_category: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -388,6 +413,9 @@ pub struct Monitor {
     pub status: MonitorStatus,
     pub source_kind: SourceKind,
     pub source_label: String,
+    /// Ordered, redacted source attempts from the most recent refresh.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_attempts: Vec<SourceAttempt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_success_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -801,6 +829,7 @@ mod tests {
             status: MonitorStatus::AuthRequired,
             source_kind: SourceKind::Internal,
             source_label: "Internal usage endpoint".into(),
+            source_attempts: Vec::new(),
             last_success_at: Some("2026-08-05T00:00:00Z".into()),
             last_attempt_at: Some("2026-08-05T00:10:00Z".into()),
             next_retry_at: Some("2026-08-05T01:10:00Z".into()),
@@ -921,6 +950,7 @@ mod tests {
             unit: None,
             reset_at: None,
             estimated_reset: None,
+            window_duration_seconds: None,
         };
         let value = serde_json::to_value(window).unwrap();
         assert_eq!(

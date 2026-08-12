@@ -261,6 +261,7 @@ mod tests {
             unit: None,
             reset_at: reset_at.map(str::to_string),
             estimated_reset: None,
+            window_duration_seconds: None,
         }
     }
 
@@ -285,6 +286,7 @@ mod tests {
             status,
             source_kind: SourceKind::Internal,
             source_label: "Internal".into(),
+            source_attempts: Vec::new(),
             last_success_at: Some("2026-08-05T00:00:00Z".into()),
             last_attempt_at: None,
             next_retry_at: None,

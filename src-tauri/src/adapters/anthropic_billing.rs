@@ -24,6 +24,14 @@ impl AnthropicCostAdapter {
 
 #[async_trait]
 impl ProviderAdapter for AnthropicCostAdapter {
+    fn strategy_id(&self) -> &'static str {
+        "anthropic.organization.costs"
+    }
+
+    fn strategy_kind(&self) -> &'static str {
+        "official_api"
+    }
+
     fn supports(&self, monitor: &Monitor) -> bool {
         monitor.provider == ProviderId::Anthropic && monitor.monitor_type == MonitorType::Api
     }

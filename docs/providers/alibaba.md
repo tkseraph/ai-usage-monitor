@@ -2,13 +2,16 @@
 
 ## Coding Plan
 
-- Capability: `alibaba.qwen.coding_usage`
-- Current status: Disabled.
-- Existing Qwen CLI OAuth scope: `alibaba.qwen.oauth`.
+- Capability: `alibaba.coding_plan.usage`
+- Current status: Experimental.
+- Scope: `alibaba.coding_plan.console_session`.
+- Source: non-public Alibaba OneConsole quota RPC.
 
-Qwen CLI OAuth, DashScope API keys, Bailian workspace credentials, Alibaba Console sessions, and BSS AccessKeys are distinct authorization domains. The current build does not issue a model request to infer quota.
+The user must explicitly paste a Coding Plan Console Cookie header, which is stored in Keychain/Credential Manager. The app does not scan browsers, reuse Qwen CLI OAuth, accept a DashScope API key, or issue a model request to infer quota.
 
-A future Alibaba Coding Plan Console integration must use a separate explicit scope, manual secure credential storage, fixed host allowlists, sanitized fixtures, and an internal/non-public source label. It must not silently reuse Qwen CLI OAuth or scan all browser cookies.
+Fixed international/China RPC hosts, a 1 MiB response limit, typed authentication errors, and sanitized parser fixtures are documented in [Alibaba Coding Plan console integration](../experiments/alibaba-coding-plan.md). Missing quota fields remain unknown. Promotion to Verified still requires sanitized live acceptance evidence.
+
+Qwen CLI OAuth, DashScope API keys, Bailian workspace credentials, Alibaba Console sessions, and BSS AccessKeys remain distinct authorization domains.
 
 ## API billing
 

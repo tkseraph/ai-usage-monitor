@@ -29,7 +29,7 @@ export interface AuthorizationConnection {
   updatedAt: string;
 }
 
-export type CapabilityStatus = 'verified' | 'disabled';
+export type CapabilityStatus = 'verified' | 'experimental' | 'disabled';
 
 /** One monitorable capability as reported by the native manifest. */
 export interface Capability {
@@ -132,6 +132,18 @@ export interface UsageWindow {
   unit?: string;
   resetAt?: string;
   estimatedReset?: boolean;
+  /** Provider-reported or contract-defined duration; absent means pace is hidden. */
+  windowDurationSeconds?: number;
+}
+
+export type SourceAttemptStatus = 'unavailable' | 'succeeded' | 'failed';
+
+export interface SourceAttempt {
+  strategyId: string;
+  kind: string;
+  status: SourceAttemptStatus;
+  /** Redacted machine-readable category only; no raw Provider error. */
+  failureCategory?: string;
 }
 
 export interface AlertRule {
@@ -170,6 +182,7 @@ export interface Monitor {
   status: MonitorStatus;
   sourceKind: SourceKind;
   sourceLabel: string;
+  sourceAttempts?: SourceAttempt[];
   lastSuccessAt?: string;
   lastAttemptAt?: string;
   nextRetryAt?: string;

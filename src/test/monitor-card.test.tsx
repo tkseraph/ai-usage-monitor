@@ -57,6 +57,62 @@ describe('MonitorCard usage windows', () => {
     const meta = label.closest('.usage-window')?.querySelector('[title]');
     expect(meta?.getAttribute('title') ?? '').not.toMatch(/invalid/i);
   });
+  it('renders a pace estimate only from an exact reset and explicit duration', () => {
+    const now = Date.parse('2026-08-12T04:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    let view: ReturnType<typeof renderCard> | undefined;
+    try {
+      view = renderCard({
+        monitorType: 'coding',
+        status: 'healthy',
+        usageWindows: [{
+          id: 'weekly',
+          label: 'Weekly limit',
+          usedPercent: 60,
+          remainingPercent: 40,
+          resetAt: '2026-08-15T16:00:00Z',
+          estimatedReset: false,
+          windowDurationSeconds: 7 * 24 * 60 * 60,
+        }],
+      });
+      expect(screen.getByText('Estimated pace')).toBeInTheDocument();
+      expect(screen.getByText(/over sustainable pace/i)).toBeInTheDocument();
+    } finally {
+      view?.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('hides pace for stale data and unknown window durations', () => {
+    renderCard({
+      monitorType: 'coding',
+      status: 'stale',
+      usageWindows: [{
+        id: 'weekly',
+        label: 'Weekly limit',
+        usedPercent: 60,
+        resetAt: '2026-08-15T16:00:00Z',
+        windowDurationSeconds: 7 * 24 * 60 * 60,
+      }],
+    });
+    expect(screen.queryByText('Estimated pace')).not.toBeInTheDocument();
+  });
+});
+
+describe('MonitorCard source attempts', () => {
+  it('shows only reviewed source metadata and failure category', () => {
+    renderCard({
+      sourceAttempts: [
+        { strategyId: 'openai.codex.cli_rpc', kind: 'local_probe', status: 'unavailable' },
+        { strategyId: 'openai.codex.oauth_usage', kind: 'oauth_api', status: 'succeeded' },
+      ],
+    });
+    expect(screen.getByLabelText('Source attempts')).toBeInTheDocument();
+    expect(screen.getByText('OAuth API')).toBeInTheDocument();
+    expect(screen.getByText('Local probe')).toBeInTheDocument();
+    expect(screen.queryByText(/https?:\/\//)).not.toBeInTheDocument();
+  });
 });
 
 describe('Codex reset credit expiry emphasis', () => {

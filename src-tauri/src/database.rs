@@ -9,10 +9,10 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use crate::models::{
     AdapterSnapshot, AlertRule, AppSettings, AuthorizationConnection, BalanceBreakdown,
     BillingMode, ConnectionMethod, ConnectionRecord, ConnectionStatus, HistoryPoint, Monitor,
-    MonitorRecord, MonitorStatus, MonitorType, ProviderId, SourceKind, UsageWindow,
+    MonitorRecord, MonitorStatus, MonitorType, ProviderId, SourceAttempt, SourceKind, UsageWindow,
 };
 
-const LATEST_SCHEMA_VERSION: i64 = 9;
+const LATEST_SCHEMA_VERSION: i64 = 10;
 
 #[derive(Clone)]
 pub struct Database {
@@ -279,11 +279,22 @@ impl Database {
         rows.map(|row| row.map_err(db_error)).collect()
     }
 
+    #[cfg(test)]
     pub fn update_success(
         &self,
         id: &str,
         snapshot: &AdapterSnapshot,
         now: &str,
+    ) -> Result<Monitor, String> {
+        self.update_success_with_attempts(id, snapshot, now, &[])
+    }
+
+    pub fn update_success_with_attempts(
+        &self,
+        id: &str,
+        snapshot: &AdapterSnapshot,
+        now: &str,
+        attempts: &[SourceAttempt],
     ) -> Result<Monitor, String> {
         let windows = serde_json::to_string(&snapshot.usage_windows)
             .map_err(|_| "Could not encode usage windows".to_string())?;
@@ -299,6 +310,8 @@ impl Database {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| "Could not encode reset credit expiries".to_string())?;
+        let source_attempts = serde_json::to_string(attempts)
+            .map_err(|_| "Could not encode source attempts".to_string())?;
         {
             let connection = self.lock()?;
             connection
@@ -311,7 +324,7 @@ impl Database {
                    next_retry_at = NULL, error_message = NULL, consecutive_failures = 0,
                    failure_category = NULL,
                    reset_credit_count = ?13, reset_credit_expiries_json = ?14,
-                   balance_breakdown_json = ?15,
+                   balance_breakdown_json = ?15, source_attempts_json = ?16,
                    updated_at = ?12
                  WHERE id = ?1",
                     params![
@@ -330,6 +343,7 @@ impl Database {
                         snapshot.reset_credit_count.map(i64::from),
                         reset_credit_expiries,
                         balance_breakdown,
+                        source_attempts,
                     ],
                 )
                 .map_err(db_error)?;
@@ -339,6 +353,7 @@ impl Database {
         Ok(monitor)
     }
 
+    #[cfg(test)]
     pub fn update_failure(
         &self,
         id: &str,
@@ -348,20 +363,45 @@ impl Database {
         next_retry_at: Option<&str>,
         failure_category: Option<&str>,
     ) -> Result<Monitor, String> {
+        self.update_failure_with_attempts(
+            id,
+            status,
+            message,
+            now,
+            next_retry_at,
+            failure_category,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_failure_with_attempts(
+        &self,
+        id: &str,
+        status: MonitorStatus,
+        message: &str,
+        now: &str,
+        next_retry_at: Option<&str>,
+        failure_category: Option<&str>,
+        attempts: &[SourceAttempt],
+    ) -> Result<Monitor, String> {
+        let source_attempts = serde_json::to_string(attempts)
+            .map_err(|_| "Could not encode source attempts".to_string())?;
         {
             let connection = self.lock()?;
             connection
                 .execute(
                     "UPDATE monitors SET status = ?2, error_message = ?3, last_attempt_at = ?4,
                    next_retry_at = ?5, consecutive_failures = consecutive_failures + 1,
-                   failure_category = ?6, updated_at = ?4 WHERE id = ?1",
+                   failure_category = ?6, source_attempts_json = ?7, updated_at = ?4 WHERE id = ?1",
                     params![
                         id,
                         status.as_str(),
                         message,
                         now,
                         next_retry_at,
-                        failure_category
+                        failure_category,
+                        source_attempts,
                     ],
                 )
                 .map_err(db_error)?;
@@ -371,6 +411,8 @@ impl Database {
         Ok(monitor)
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn update_connection_auth_failures<F>(
         &self,
         connection_id: &str,
@@ -382,6 +424,30 @@ impl Database {
     where
         F: Fn(u32) -> Option<String>,
     {
+        self.update_connection_auth_failures_with_attempts(
+            connection_id,
+            requested_monitor_id,
+            message,
+            now,
+            retry_at,
+            &[],
+        )
+    }
+
+    pub fn update_connection_auth_failures_with_attempts<F>(
+        &self,
+        connection_id: &str,
+        requested_monitor_id: &str,
+        message: &str,
+        now: &str,
+        retry_at: F,
+        attempts: &[SourceAttempt],
+    ) -> Result<(Monitor, Vec<(Monitor, Monitor)>), String>
+    where
+        F: Fn(u32) -> Option<String>,
+    {
+        let source_attempts = serde_json::to_string(attempts)
+            .map_err(|_| "Could not encode source attempts".to_string())?;
         let mut connection = self.lock()?;
         let transaction = connection.transaction().map_err(db_error)?;
         let changed = transaction
@@ -419,13 +485,17 @@ impl Database {
         let mut transitions = Vec::with_capacity(previous_monitors.len());
         for previous in previous_monitors {
             let next_retry_at = retry_at(previous.consecutive_failures + 1);
+            let requested_attempts =
+                (previous.id == requested_monitor_id).then_some(source_attempts.as_str());
             let updated_rows = transaction
                 .execute(
                     "UPDATE monitors SET status = 'auth_required', error_message = ?2,
                      last_attempt_at = ?3, next_retry_at = ?4,
-                     consecutive_failures = consecutive_failures + 1, updated_at = ?3
+                     consecutive_failures = consecutive_failures + 1,
+                     failure_category = 'authentication',
+                     source_attempts_json = COALESCE(?5, source_attempts_json), updated_at = ?3
                      WHERE id = ?1",
-                    params![previous.id, message, now, next_retry_at],
+                    params![previous.id, message, now, next_retry_at, requested_attempts],
                 )
                 .map_err(db_error)?;
             if updated_rows != 1 {
@@ -438,6 +508,10 @@ impl Database {
             updated.last_attempt_at = Some(now.to_string());
             updated.next_retry_at = next_retry_at;
             updated.consecutive_failures = updated.consecutive_failures.saturating_add(1);
+            updated.failure_category = Some("authentication".into());
+            if updated.id == requested_monitor_id {
+                updated.source_attempts = attempts.to_vec();
+            }
             insert_snapshot_row(&transaction, &updated, now)?;
             if updated.id == requested_monitor_id {
                 requested_monitor = Some(updated.clone());
@@ -902,6 +976,7 @@ fn migrate(connection: &mut Connection) -> Result<(), String> {
             7 => MIGRATION_7,
             8 => MIGRATION_8,
             9 => MIGRATION_9,
+            10 => MIGRATION_10,
             _ => return Err("The local database migration is unavailable".into()),
         };
         let transaction = connection.transaction().map_err(db_error)?;
@@ -1123,6 +1198,14 @@ ALTER TABLE monitors ADD COLUMN balance_breakdown_json TEXT;
 ALTER TABLE snapshots ADD COLUMN balance_breakdown_json TEXT;
 ";
 
+// Migration 10 persists only redacted strategy metadata from the latest refresh.
+// It never stores raw errors, URLs, paths, account identifiers, or credentials.
+const MIGRATION_10: &str = "
+ALTER TABLE monitors ADD COLUMN source_attempts_json TEXT NOT NULL DEFAULT '[]';
+UPDATE monitors SET capability_id = 'alibaba.coding_plan.usage'
+WHERE capability_id = 'alibaba.qwen.coding_usage';
+";
+
 fn insert_connection_from_monitor(
     connection: &Connection,
     record: &MonitorRecord,
@@ -1190,6 +1273,8 @@ fn insert_monitor_row(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|_| "Could not encode balance breakdown".to_string())?;
+    let source_attempts = serde_json::to_string(&monitor.source_attempts)
+        .map_err(|_| "Could not encode source attempts".to_string())?;
     connection
         .execute(
             "INSERT INTO monitors (
@@ -1199,11 +1284,11 @@ fn insert_monitor_row(
                last_success_at, last_attempt_at, next_retry_at, error_message,
                consecutive_failures, auto_refresh, archived, credential_mode,
                credential_kind, credential_path, credential_store_key, created_at, updated_at,
-               connection_id, capability_id, balance_breakdown_json
+               connection_id, capability_id, balance_breakdown_json, source_attempts_json
              ) VALUES (
                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24,
-               ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32
+               ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33
              )",
             params![
                 monitor.id,
@@ -1238,6 +1323,7 @@ fn insert_monitor_row(
                 record.connection_id,
                 monitor.capability_id,
                 balance_breakdown,
+                source_attempts,
             ],
         )
         .map_err(db_error)?;
@@ -1333,7 +1419,7 @@ const SELECT_MONITOR: &str =
             ar.api_balance_threshold, ar.consecutive_failure_threshold,
             ar.notify_auth_failure,
             m.reset_credit_count, m.reset_credit_expiries_json, m.capability_id,
-            m.failure_category, m.balance_breakdown_json
+            m.failure_category, m.balance_breakdown_json, m.source_attempts_json
      FROM monitors m
      JOIN authorization_connections c ON c.id = m.connection_id
      LEFT JOIN alert_rules ar ON ar.monitor_id = m.id";
@@ -1371,6 +1457,21 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<MonitorRecord> {
                 .map_err(|_| invalid_value("balance_breakdown_json"))
         })
         .transpose()?;
+    let source_attempts: Vec<SourceAttempt> = row
+        .get::<_, Option<String>>(40)?
+        .map(|raw| serde_json::from_str(&raw).map_err(|_| invalid_value("source_attempts_json")))
+        .transpose()?
+        .unwrap_or_default();
+    let stored_capability_id: Option<String> = row.get(37)?;
+    let capability_id = stored_capability_id
+        .as_deref()
+        .and_then(crate::capabilities::capability_by_id)
+        .map(|capability| capability.id.to_string())
+        .or(stored_capability_id)
+        .or_else(|| {
+            crate::capabilities::capability_for(ProviderId::parse(&provider)?, parsed_monitor_type)
+                .map(|capability| capability.id.to_string())
+        });
     let defaults = AlertRule::default();
     let alert_rule = AlertRule {
         enabled: row.get::<_, Option<bool>>(29)?.unwrap_or(defaults.enabled),
@@ -1398,13 +1499,7 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<MonitorRecord> {
             account_name: row.get(3)?,
             provider_identity: row.get(4)?,
             monitor_type: parsed_monitor_type,
-            capability_id: row.get::<_, Option<String>>(37)?.or_else(|| {
-                crate::capabilities::capability_for(
-                    ProviderId::parse(&provider)?,
-                    parsed_monitor_type,
-                )
-                .map(|cap| cap.id.to_string())
-            }),
+            capability_id,
             plan_tier: row.get(6)?,
             billing_mode: billing_mode
                 .as_deref()
@@ -1421,6 +1516,7 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<MonitorRecord> {
             source_kind: SourceKind::parse(&source_kind)
                 .ok_or_else(|| invalid_value("source_kind"))?,
             source_label: row.get(15)?,
+            source_attempts,
             last_success_at: row.get(16)?,
             last_attempt_at: row.get(17)?,
             next_retry_at: row.get(18)?,
@@ -1512,6 +1608,7 @@ mod tests {
                 status: MonitorStatus::Error,
                 source_kind: SourceKind::Local,
                 source_label: "Pending".into(),
+                source_attempts: Vec::new(),
                 last_success_at: None,
                 last_attempt_at: None,
                 next_retry_at: None,
@@ -1573,7 +1670,7 @@ mod tests {
                    applied_at TEXT NOT NULL
                  );
                  INSERT INTO schema_migrations (version, applied_at)
-                 VALUES (10, '2026-08-05T00:00:00Z');",
+                 VALUES (11, '2026-08-05T00:00:00Z');",
             )
             .unwrap();
         drop(connection);
@@ -1947,6 +2044,68 @@ mod tests {
         assert_eq!(
             db.get_record("monitor-1").unwrap().monitor.failure_category,
             None
+        );
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn latest_redacted_source_attempts_persist_on_success_and_failure() {
+        let (db, path) = test_db();
+        db.insert_monitor(&record(), "2026-08-01T00:00:00Z")
+            .unwrap();
+        let success_attempts = vec![SourceAttempt {
+            strategy_id: "deepseek.api.balance".into(),
+            kind: "official_api".into(),
+            status: crate::models::SourceAttemptStatus::Succeeded,
+            failure_category: None,
+        }];
+        let snapshot = AdapterSnapshot {
+            provider_identity: None,
+            plan_tier: None,
+            billing_mode: Some(BillingMode::Prepaid),
+            currency: Some("CNY".into()),
+            balance: Some(1.0),
+            balance_breakdown: None,
+            cycle_spend: None,
+            budget: None,
+            usage_windows: vec![],
+            source_kind: SourceKind::Official,
+            source_label: "Official".into(),
+            reset_credit_count: None,
+            reset_credit_expiries: None,
+        };
+        db.update_success_with_attempts(
+            "monitor-1",
+            &snapshot,
+            "2026-08-01T00:10:00Z",
+            &success_attempts,
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_record("monitor-1").unwrap().monitor.source_attempts,
+            success_attempts
+        );
+
+        let failed_attempts = vec![SourceAttempt {
+            strategy_id: "deepseek.api.balance".into(),
+            kind: "official_api".into(),
+            status: crate::models::SourceAttemptStatus::Failed,
+            failure_category: Some("network".into()),
+        }];
+        db.update_failure_with_attempts(
+            "monitor-1",
+            MonitorStatus::Stale,
+            "safe summary",
+            "2026-08-01T00:20:00Z",
+            None,
+            Some("network"),
+            &failed_attempts,
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_record("monitor-1").unwrap().monitor.source_attempts,
+            failed_attempts
         );
         drop(db);
         let _ = std::fs::remove_file(path);

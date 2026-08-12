@@ -2,9 +2,9 @@
 
 | Provider | Capability | Domain | Status | Authorization scope | Data source | Stability | Required acceptance evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| OpenAI | `openai.codex.usage` | Coding Plan | Verified | `openai.codex.oauth` | ChatGPT Codex usage and reset-credit endpoints | Internal, read-only | Sanitized parser fixtures; explicit credential selection; unknown windows rejected; reset-credit failures remain best-effort |
+| OpenAI | `openai.codex.usage` | Coding Plan | Verified | `openai.codex.oauth` | ChatGPT Codex usage and reset-credit endpoints; app-server remains test-only | Internal, read-only | Sanitized parser fixtures; explicit credential selection; unknown windows rejected; reset-credit failures remain best-effort; app-server cannot be enabled until a successful account-matched probe |
 | OpenAI | `openai.organization.costs` | API billing | Verified | `openai.admin_api_key` | Organization costs API | Official | Admin-key permission failure mapping; bucket aggregation fixture; mixed currencies rejected |
-| Alibaba | `alibaba.qwen.coding_usage` | Coding Plan | Disabled | `alibaba.qwen.oauth` | No verified independent quota source | Unavailable | Must identify a distinct read-only authorization contract; no billable model probe |
+| Alibaba | `alibaba.coding_plan.usage` | Coding Plan | Experimental | `alibaba.coding_plan.console_session` | Fixed-host OneConsole quota RPC with manual Console Cookie | Experimental/non-public | Sanitized parser/request fixtures; Keychain storage; no browser scanning or Qwen OAuth reuse; 1 MiB response cap; sanitized live regional acceptance still required for Verified |
 | Alibaba | `alibaba.bss.account_balance` | API billing | Verified | `alibaba.bss.access_key` | BSS `QueryAccountBalance` RPC | Official | HMAC signature tests; China/international endpoint coverage; read-only BSS permission; DashScope keys rejected |
 | Zhipu | `zhipu.glm.coding_usage` | Coding Plan | Verified | `zhipu.glm.api_key` | GLM Coding Plan quota endpoint | Internal, read-only | Global/China route fixtures; real window/reset parsing; invalid payload remains unknown |
 | Zhipu | `zhipu.api.balance` | API billing | Disabled | `zhipu.glm.api_key` | No stable verified balance contract | Unverified | Sanitized live fixture and meaningful read-only balance semantics required |

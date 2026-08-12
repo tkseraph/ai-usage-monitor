@@ -3,23 +3,9 @@ use chrono::{Duration, Utc};
 use crate::{
     adapters::{AdapterError, AdapterErrorKind},
     database::Database,
-    models::{ConnectionStatus, Monitor},
+    models::{ConnectionStatus, Monitor, SourceAttempt},
     state::AppState,
 };
-
-impl AdapterErrorKind {
-    /// Stable, machine-readable category persisted on the monitor and snapshot.
-    pub fn failure_category(self) -> &'static str {
-        match self {
-            AdapterErrorKind::AuthRequired => "authentication",
-            AdapterErrorKind::PermissionDenied => "permission",
-            AdapterErrorKind::RateLimited => "rate_limit",
-            AdapterErrorKind::Unsupported => "unsupported",
-            AdapterErrorKind::Temporary => "network",
-            AdapterErrorKind::InvalidData => "invalid_response",
-        }
-    }
-}
 
 pub async fn refresh_monitor_inner(state: AppState, id: String) -> Result<Monitor, String> {
     refresh_monitor_with_policy(state, id, RefreshOrigin::Scheduled).await
@@ -112,6 +98,7 @@ async fn refresh_monitor_exclusive(
                 &record,
                 &message,
                 &now_text,
+                &[],
                 |failure_count| {
                     Some((now + Duration::minutes(backoff_minutes(failure_count))).to_rfc3339())
                 },
@@ -119,7 +106,9 @@ async fn refresh_monitor_exclusive(
         }
     };
 
-    match state.adapters.fetch(&record.monitor, &credential).await {
+    let outcome = state.adapters.fetch(&record.monitor, &credential).await;
+    let attempts = outcome.attempts;
+    match outcome.result {
         Ok(snapshot) => {
             state.db.set_connection_status(
                 &record.connection_id,
@@ -127,9 +116,12 @@ async fn refresh_monitor_exclusive(
                 snapshot.provider_identity.as_deref(),
                 &now_text,
             )?;
-            let updated = state
-                .db
-                .update_success(&record.monitor.id, &snapshot, &now_text)?;
+            let updated = state.db.update_success_with_attempts(
+                &record.monitor.id,
+                &snapshot,
+                &now_text,
+                &attempts,
+            )?;
             crate::notifications::after_success(state, &updated, &now_text);
             Ok(updated)
         }
@@ -140,6 +132,7 @@ async fn refresh_monitor_exclusive(
                     &record,
                     &error.message,
                     &now_text,
+                    &attempts,
                     |failure_count| next_retry(&error, &now, failure_count),
                 );
             }
@@ -158,13 +151,14 @@ async fn refresh_monitor_exclusive(
                 }
             }
             let status = error.status(record.monitor.last_success_at.is_some());
-            let updated = state.db.update_failure(
+            let updated = state.db.update_failure_with_attempts(
                 &record.monitor.id,
                 status,
                 &error.message,
                 &now_text,
                 next.as_deref(),
                 Some(error.kind.failure_category()),
+                &attempts,
             )?;
             crate::notifications::after_failure(state, &record.monitor, &updated, &now_text);
             Ok(updated)
@@ -177,13 +171,14 @@ fn mark_connection_auth_required<F>(
     record: &crate::models::MonitorRecord,
     message: &str,
     now: &str,
+    attempts: &[SourceAttempt],
     retry_at: F,
 ) -> Result<Monitor, String>
 where
     F: Fn(u32) -> Option<String>,
 {
     let (requested_monitor, transitions) =
-        update_connection_auth_failures(&state.db, record, message, now, retry_at)?;
+        update_connection_auth_failures(&state.db, record, message, now, attempts, retry_at)?;
     for (previous, updated) in transitions {
         crate::notifications::after_failure(state, &previous, &updated, now);
     }
@@ -195,17 +190,19 @@ fn update_connection_auth_failures<F>(
     record: &crate::models::MonitorRecord,
     message: &str,
     now: &str,
+    attempts: &[SourceAttempt],
     retry_at: F,
 ) -> Result<(Monitor, Vec<(Monitor, Monitor)>), String>
 where
     F: Fn(u32) -> Option<String>,
 {
-    db.update_connection_auth_failures(
+    db.update_connection_auth_failures_with_attempts(
         &record.connection_id,
         &record.monitor.id,
         message,
         now,
         retry_at,
+        attempts,
     )
 }
 
@@ -271,6 +268,7 @@ mod tests {
                 status: MonitorStatus::Healthy,
                 source_kind: SourceKind::Official,
                 source_label: "Official".into(),
+                source_attempts: Vec::new(),
                 last_success_at: Some("2026-08-05T00:00:00Z".into()),
                 last_attempt_at: Some("2026-08-05T00:00:00Z".into()),
                 next_retry_at: None,
@@ -352,6 +350,7 @@ mod tests {
             &missing,
             "Authorization expired",
             "2026-08-05T01:00:00Z",
+            &[],
             |_| Some("2026-08-05T02:00:00Z".into()),
         );
         assert!(result.is_err());
@@ -386,6 +385,7 @@ mod tests {
             &first,
             "Authorization expired",
             "2026-08-05T01:00:00Z",
+            &[],
             |_| Some("2026-08-05T02:00:00Z".into()),
         )
         .unwrap();
