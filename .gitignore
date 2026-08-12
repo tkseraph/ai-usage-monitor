@@ -41,6 +41,8 @@ src-tauri/tauri.release.conf.json
 .idea/
 .vscode/
 .claude/
+/AGENTS.md
+/docs/agents/
 
 # Operating-system metadata
 .DS_Store
