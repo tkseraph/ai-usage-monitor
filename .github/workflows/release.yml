@@ -110,7 +110,7 @@ jobs:
           TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
           TAURI_UPDATER_ENDPOINT: ${{ secrets.TAURI_UPDATER_ENDPOINT }}
         run: >-
-          node -e "const fs=require('fs'); const pubkey=process.env.TAURI_UPDATER_PUBLIC_KEY; const endpoint=process.env.TAURI_UPDATER_ENDPOINT; if(!pubkey || !endpoint) throw new Error('TAURI_UPDATER_PUBLIC_KEY and TAURI_UPDATER_ENDPOINT are required'); const bundle={createUpdaterArtifacts:true}; if(process.env.WINDOWS_CERTIFICATE_THUMBPRINT) bundle.windows={certificateThumbprint:process.env.WINDOWS_CERTIFICATE_THUMBPRINT,digestAlgorithm:'sha256',timestampUrl:'http://timestamp.digicert.com'}; fs.writeFileSync('src-tauri/tauri.release.conf.json', JSON.stringify({bundle,plugins:{updater:{pubkey,endpoints:[endpoint]}}}, null, 2));"
+          node -e "const fs=require('fs'); const pubkey=process.env.TAURI_UPDATER_PUBLIC_KEY; const endpoint=process.env.TAURI_UPDATER_ENDPOINT; if(!pubkey || !endpoint) throw new Error('TAURI_UPDATER_PUBLIC_KEY and TAURI_UPDATER_ENDPOINT are required'); const url=new URL(endpoint); if(url.protocol !== 'https:') throw new Error('TAURI_UPDATER_ENDPOINT must use HTTPS'); const bundle={createUpdaterArtifacts:true}; if(process.env.WINDOWS_CERTIFICATE_THUMBPRINT) bundle.windows={certificateThumbprint:process.env.WINDOWS_CERTIFICATE_THUMBPRINT,digestAlgorithm:'sha256',timestampUrl:'http://timestamp.digicert.com'}; fs.writeFileSync('src-tauri/tauri.release.conf.json', JSON.stringify({bundle,plugins:{updater:{pubkey,endpoints:[url.toString()]}}}, null, 2));"
 
       - name: Build, sign, and attach release artifacts
         uses: tauri-apps/tauri-action@v0
@@ -132,3 +132,6 @@ jobs:
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           includeUpdaterJson: true
+
+      - name: Smoke-test signed application startup
+        run: npm run smoke:native

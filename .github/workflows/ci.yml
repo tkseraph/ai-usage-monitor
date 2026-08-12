@@ -28,7 +28,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check application version consistency
+      - name: Check application version and updater defaults
         run: npm run check:versions
 
       - name: Typecheck and build
@@ -110,6 +110,9 @@ jobs:
 
       - name: Build unsigned app bundle
         uses: tauri-apps/tauri-action@v0
+
+      - name: Smoke-test native application startup
+        run: npm run smoke:native
 
       - name: Upload bundle for installation testing
         uses: actions/upload-artifact@v4
