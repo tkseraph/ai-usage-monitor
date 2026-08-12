@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      release_exists: ${{ steps.release.outputs.release_exists }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -48,8 +49,21 @@ jobs:
           fi
           git rev-parse --verify "refs/tags/${tag}^{commit}" >/dev/null
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists; refusing to overwrite published assets." >&2
-            exit 1
+            release="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json name,isDraft,isPrerelease,assets)"
+            expected_title="AI Usage Monitor ${tag} — Unsigned Installers"
+            if [[ "$(jq -r '.name' <<<"$release")" != "$expected_title" ]] \
+              || [[ "$(jq -r '.isDraft' <<<"$release")" != 'false' ]] \
+              || [[ "$(jq -r '.isPrerelease' <<<"$release")" != 'false' ]]; then
+              echo "Existing release $tag is not the managed public unsigned release; refusing to overwrite it." >&2
+              exit 1
+            fi
+            if jq -e '[.assets[].name | select(. != "SHA256SUMS.txt" and (contains("UNSIGNED") | not))] | length > 0' <<<"$release" >/dev/null; then
+              echo "Existing release $tag contains an asset not marked UNSIGNED; refusing to overwrite it." >&2
+              exit 1
+            fi
+            echo 'release_exists=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'release_exists=false' >> "$GITHUB_OUTPUT"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -167,6 +181,14 @@ jobs:
         run: |
           set -euo pipefail
           find release-assets -maxdepth 1 -type f -print
+          while IFS= read -r -d '' asset; do
+            directory="$(dirname "$asset")"
+            filename="$(basename "$asset")"
+            normalized="${filename// /\.}"
+            if [[ "$filename" != "$normalized" ]]; then
+              mv "$asset" "$directory/$normalized"
+            fi
+          done < <(find release-assets -maxdepth 1 -type f -print0)
           test "$(find release-assets -maxdepth 1 -type f -name '*-UNSIGNED.dmg' | wc -l | tr -d ' ')" -ge 1
           test "$(find release-assets -maxdepth 1 -type f \( -name '*-UNSIGNED.msi' -o -name '*-UNSIGNED-setup.exe' \) | wc -l | tr -d ' ')" -ge 1
           if find release-assets -maxdepth 1 -type f \( -name '*.sig' -o -name 'latest.json' \) | grep -q .; then
@@ -214,16 +236,28 @@ jobs:
           EOF
           sed -i "s/__TAG__/${TAG}/g" release-notes.md
 
-      - name: Publish GitHub Release
+      - name: Publish or repair GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_EXISTS: ${{ needs.prepare.outputs.release_exists }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" release-assets/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --title "AI Usage Monitor ${TAG} — Unsigned Installers" \
-            --notes-file release-notes.md \
-            --latest
+          if [[ "$RELEASE_EXISTS" == 'true' ]]; then
+            gh release upload "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "AI Usage Monitor ${TAG} — Unsigned Installers" \
+              --notes-file release-notes.md \
+              --latest
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "AI Usage Monitor ${TAG} — Unsigned Installers" \
+              --notes-file release-notes.md \
+              --latest
+          fi
