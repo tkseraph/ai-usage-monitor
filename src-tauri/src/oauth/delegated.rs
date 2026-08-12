@@ -66,6 +66,7 @@ pub enum DelegatedCliOAuthErrorCategory {
     DeviceAuthUnavailable,
     NetworkUnavailable,
     BrowserLaunchFailed,
+    #[cfg(target_os = "macos")]
     SecurityRejected,
     AuthorizationFailed,
     TimedOut,

@@ -1,3 +1,5 @@
+#![cfg_attr(not(unix), allow(dead_code))]
+
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -418,7 +420,9 @@ async fn terminate_process_tree(child: &mut Child) {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, time::Instant};
+    use std::fs;
+    #[cfg(unix)]
+    use std::time::Instant;
 
     use super::*;
 

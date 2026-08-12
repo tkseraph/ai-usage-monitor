@@ -18,11 +18,11 @@ jobs:
     name: Frontend (typecheck, test, build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22.22.2
           cache: npm
 
       - name: Install dependencies
@@ -45,11 +45,11 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22.22.2
           cache: npm
 
       - name: Install frontend dependencies
@@ -90,11 +90,11 @@ jobs:
           - os: windows-latest
             artifact: windows-bundle
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22.22.2
           cache: npm
 
       - name: Install Rust toolchain
