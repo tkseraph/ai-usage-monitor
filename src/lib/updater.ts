@@ -26,7 +26,7 @@ export interface AppUpdateState {
 let pendingUpdate: Update | null = null;
 
 export async function currentAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '0.1.0-demo';
+  if (!isTauriRuntime()) return '1.0.0-demo';
   return getVersion();
 }
 

@@ -745,7 +745,7 @@ export const backend = {
     const bundle = {
       schemaVersion: 1,
       application: 'com.ai-usage-monitor.desktop',
-      appVersion: '0.1.0-browser-demo',
+      appVersion: '1.0.0-browser-demo',
       exportedAt: new Date().toISOString(),
       platform: { operatingSystem: navigator.platform || 'browser', architecture: 'browser-demo' },
       settings: {

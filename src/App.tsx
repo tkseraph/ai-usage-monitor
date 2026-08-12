@@ -50,7 +50,7 @@ export default function App() {
   const [deletingMonitor, setDeletingMonitor] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [toast, setToast] = useState('');
-  const [appVersion, setAppVersion] = useState('0.1.0');
+  const [appVersion, setAppVersion] = useState('1.0.0');
   const [updateState, setUpdateState] = useState<AppUpdateState>({ status: 'idle' });
   const [notificationPermissionState, setNotificationPermissionState] = useState<LocalNotificationPermission>('unknown');
 

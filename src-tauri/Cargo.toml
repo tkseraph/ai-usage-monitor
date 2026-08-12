@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage-monitor"
-version = "0.1.0"
+version = "1.0.0"
 description = "Local-first AI coding plan and API balance monitor"
 authors = ["AI Usage Monitor contributors"]
 edition = "2021"

@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Until the first stable release, only the latest release candidate is supported.
-After `v0.1.0`, security fixes will target the latest stable release.
+Version `1.0.0` is the first stable release. Security fixes target the latest
+stable release.
 
 ## Reporting a vulnerability
 
