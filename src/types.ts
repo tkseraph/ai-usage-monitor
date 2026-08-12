@@ -239,6 +239,7 @@ export interface AppSettings {
   notificationsEnabled: boolean;
   updateChecksEnabled: boolean;
   diagnosticsEnabled: boolean;
+  showUsagePace: boolean;
   appLockEnabled: boolean;
 }
 

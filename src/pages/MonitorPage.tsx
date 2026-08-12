@@ -7,11 +7,12 @@ import type { Monitor, MonitorStatus, MonitorType, ProviderId } from '../types';
 
 const statuses: MonitorStatus[] = ['healthy', 'stale', 'error', 'auth_required', 'rate_limited'];
 
-export function MonitorPage({ type, monitors, refreshingIds, refreshAllPending, onRefresh, onRefreshAll, onToggleAutoRefresh, onArchive, onAddAccount }: {
+export function MonitorPage({ type, monitors, refreshingIds, refreshAllPending, showUsagePace, onRefresh, onRefreshAll, onToggleAutoRefresh, onArchive, onAddAccount }: {
   type: MonitorType;
   monitors: Monitor[];
   refreshingIds: Set<string>;
   refreshAllPending: boolean;
+  showUsagePace: boolean;
   onRefresh: (id: string) => void;
   onRefreshAll: () => void;
   onToggleAutoRefresh: (id: string, enabled: boolean) => void;
@@ -100,6 +101,7 @@ export function MonitorPage({ type, monitors, refreshingIds, refreshAllPending, 
                 key={monitor.id}
                 monitor={monitor}
                 refreshing={refreshingIds.has(monitor.id)}
+                showUsagePace={showUsagePace}
                 onRefresh={() => onRefresh(monitor.id)}
                 onToggleAutoRefresh={(enabled) => onToggleAutoRefresh(monitor.id, enabled)}
                 onArchive={() => onArchive(monitor.id)}

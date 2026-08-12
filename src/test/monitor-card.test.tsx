@@ -84,6 +84,31 @@ describe('MonitorCard usage windows', () => {
     }
   });
 
+  it('respects the user preference that disables pace display', () => {
+    const monitor = makeMonitor({
+      monitorType: 'coding',
+      status: 'healthy',
+      usageWindows: [{
+        id: 'weekly',
+        label: 'Weekly limit',
+        usedPercent: 60,
+        resetAt: '2026-08-15T16:00:00Z',
+        windowDurationSeconds: 7 * 24 * 60 * 60,
+      }],
+    });
+    renderWithI18n(
+      <MonitorCard
+        monitor={monitor}
+        refreshing={false}
+        showUsagePace={false}
+        onRefresh={noop}
+        onToggleAutoRefresh={noop}
+        onArchive={noop}
+      />,
+    );
+    expect(screen.queryByText('Estimated pace')).not.toBeInTheDocument();
+  });
+
   it('hides pace for stale data and unknown window durations', () => {
     renderCard({
       monitorType: 'coding',

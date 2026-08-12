@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   notificationsEnabled: true,
   updateChecksEnabled: true,
   diagnosticsEnabled: false,
+  showUsagePace: true,
   appLockEnabled: false,
 };
 

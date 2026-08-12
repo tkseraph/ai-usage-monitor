@@ -21,4 +21,4 @@ The simple estimate compares:
 
 A ±5 percentage-point band is considered near sustainable pace. A linear exhaustion time is shown only when the current average rate would reach 100% before reset.
 
-This is a local estimate, not Provider data. It does not alter notifications, quota values, refresh cadence, or history, and it does not perform cross-currency or cross-window prediction.
+This is a local estimate, not Provider data. It can be hidden in Settings. The preference does not alter notifications, quota values, refresh cadence, or history, and it does not perform cross-currency or cross-window prediction.

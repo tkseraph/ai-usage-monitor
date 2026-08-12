@@ -49,6 +49,13 @@ describe('SettingsPage updates', () => {
     expect(props.onInstallUpdate).toHaveBeenCalledOnce();
   });
 
+  it('persists the estimated usage pace preference', async () => {
+    const user = userEvent.setup();
+    const props = renderSettings();
+    await user.click(screen.getByRole('switch', { name: /show estimated usage pace/i }));
+    expect(props.onChange).toHaveBeenCalledWith(expect.objectContaining({ showUsagePace: false }));
+  });
+
   it('shows signature verification during download', () => {
     renderSettings({
       updateState: { status: 'downloading', downloadedBytes: 50, totalBytes: 100 },

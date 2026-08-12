@@ -38,6 +38,11 @@ All notable changes to this project will be documented in this file.
   one-MiB response limit.
 - Optional estimated usage-pace indicator that appears only with an exact reset,
   explicit window duration, current utilization, and a healthy snapshot.
+- User preference to hide estimated pace without changing Provider values,
+  notifications, history, or refresh behavior.
+- Safe empty updater defaults for development and unsigned bundles, with
+  configuration and cross-platform startup checks that reserve signed endpoints
+  and keys for release CI.
 
 ### Changed
 

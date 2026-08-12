@@ -150,7 +150,7 @@ function UsageWindowRow({ window, showPace = true }: { window: UsageWindow; show
   );
 }
 
-function ApiSummary({ monitor }: { monitor: Monitor }) {
+function ApiSummary({ monitor, showUsagePace }: { monitor: Monitor; showUsagePace: boolean }) {
   const { t, locale } = useI18n();
   const mode = monitor.billingMode ?? 'unknown';
   // Keep the raw signed difference so we can show real over-budget amounts
@@ -204,7 +204,7 @@ function ApiSummary({ monitor }: { monitor: Monitor }) {
   }
 
   if (mode === 'free_tier' && monitor.usageWindows.length) {
-    return <div className="usage-stack">{monitor.usageWindows.map((window) => <UsageWindowRow key={window.id} window={window} showPace={monitor.status === 'healthy'} />)}</div>;
+    return <div className="usage-stack">{monitor.usageWindows.map((window) => <UsageWindowRow key={window.id} window={window} showPace={showUsagePace && monitor.status === 'healthy'} />)}</div>;
   }
 
   return (
@@ -215,9 +215,10 @@ function ApiSummary({ monitor }: { monitor: Monitor }) {
   );
 }
 
-export function MonitorCard({ monitor, refreshing, onRefresh, onToggleAutoRefresh, onArchive, archivedView = false }: {
+export function MonitorCard({ monitor, refreshing, showUsagePace = true, onRefresh, onToggleAutoRefresh, onArchive, archivedView = false }: {
   monitor: Monitor;
   refreshing: boolean;
+  showUsagePace?: boolean;
   onRefresh: () => void;
   onToggleAutoRefresh: (enabled: boolean) => void;
   onArchive: () => void;
@@ -265,9 +266,9 @@ export function MonitorCard({ monitor, refreshing, onRefresh, onToggleAutoRefres
         )}
         {monitor.monitorType === 'coding'
           ? monitor.usageWindows.length
-            ? <div className="usage-stack">{monitor.usageWindows.map((window) => <UsageWindowRow key={window.id} window={window} showPace={monitor.status === 'healthy'} />)}</div>
+            ? <div className="usage-stack">{monitor.usageWindows.map((window) => <UsageWindowRow key={window.id} window={window} showPace={showUsagePace && monitor.status === 'healthy'} />)}</div>
             : <div className="empty-metric">{t('providerNotSupplied')}</div>
-          : <ApiSummary monitor={monitor} />}
+          : <ApiSummary monitor={monitor} showUsagePace={showUsagePace} />}
       </div>
 
       <div className="monitor-card__provenance">

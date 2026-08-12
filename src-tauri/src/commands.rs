@@ -66,6 +66,7 @@ struct DiagnosticSettings {
     theme: String,
     language: String,
     launch_at_login: bool,
+    show_usage_pace: bool,
 }
 
 #[derive(Serialize)]
@@ -1030,6 +1031,7 @@ fn build_diagnostic_bundle(
             theme: settings.theme.clone(),
             language: settings.language.clone(),
             launch_at_login: settings.launch_at_login,
+            show_usage_pace: settings.show_usage_pace,
         },
         monitors: records
             .iter()

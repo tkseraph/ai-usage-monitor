@@ -512,6 +512,7 @@ pub struct AppSettings {
     pub notifications_enabled: bool,
     pub update_checks_enabled: bool,
     pub diagnostics_enabled: bool,
+    pub show_usage_pace: bool,
     pub app_lock_enabled: bool,
 }
 
@@ -527,6 +528,7 @@ impl Default for AppSettings {
             notifications_enabled: true,
             update_checks_enabled: true,
             diagnostics_enabled: false,
+            show_usage_pace: true,
             app_lock_enabled: false,
         }
     }
@@ -803,6 +805,7 @@ mod tests {
 
         assert!(settings.notifications_enabled);
         assert!(settings.update_checks_enabled);
+        assert!(settings.show_usage_pace);
         assert!(!settings.auto_refresh_enabled);
         assert_eq!(settings.refresh_interval_minutes, 60);
     }

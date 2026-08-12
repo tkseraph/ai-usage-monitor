@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Clock3, Database, Download, DownloadCloud, HardDrive, Languages, Palette, Play, Radar, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
+import { Clock3, Database, Download, DownloadCloud, Gauge, HardDrive, Languages, Palette, Play, Radar, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
 import { Switch } from '../components/Primitives';
 import { useI18n } from '../lib/i18n';
 import type { LocalNotificationPermission } from '../lib/notifications';
@@ -86,6 +86,10 @@ export function SettingsPage({ settings, notificationPermissionState, updateStat
               <option value="zh-CN">{t('chinese')}</option><option value="en">{t('english')}</option>
             </select>
           </label>
+          <div className="setting-row">
+            <div><strong>{locale === 'zh-CN' ? '显示估算用量节奏' : 'Show estimated usage pace'}</strong><span><Gauge size={13} /> {locale === 'zh-CN' ? '仅在 Provider 提供精确重置、明确窗口长度与当前用量时显示；不影响通知或历史' : 'Shown only with an exact Provider reset, explicit duration, and current usage; does not affect notifications or history'}</span></div>
+            <Switch checked={settings.showUsagePace} onChange={(value) => update('showUsagePace', value)} label={locale === 'zh-CN' ? '显示估算用量节奏' : 'Show estimated usage pace'} />
+          </div>
         </section>
 
         <section className="settings-section panel">
