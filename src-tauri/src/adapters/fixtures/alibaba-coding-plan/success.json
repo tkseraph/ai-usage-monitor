@@ -1,0 +1,22 @@
+{
+  "statusCode": 200,
+  "data": {
+    "codingPlanInstanceInfos": [
+      {
+        "planName": "Coding Plan Pro",
+        "status": "VALID",
+        "codingPlanQuotaInfo": {
+          "per5HourUsedQuota": 52,
+          "per5HourTotalQuota": 1000,
+          "per5HourQuotaNextRefreshTime": 1786501800000,
+          "perWeekUsedQuota": 800,
+          "perWeekTotalQuota": 5000,
+          "perWeekQuotaNextRefreshTime": 1786900000000,
+          "perBillMonthUsedQuota": 1200,
+          "perBillMonthTotalQuota": 20000,
+          "perBillMonthQuotaNextRefreshTime": 1788307200000
+        }
+      }
+    ]
+  }
+}

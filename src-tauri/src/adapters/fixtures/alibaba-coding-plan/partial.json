@@ -1,0 +1,17 @@
+{
+  "statusCode": 200,
+  "data": {
+    "codingPlanInstanceInfos": [
+      {
+        "planName": "Coding Plan Lite",
+        "status": "ACTIVE",
+        "codingPlanQuotaInfo": {
+          "per5HourTotalQuota": 500,
+          "per5HourQuotaNextRefreshTime": "2026-08-12T10:30:00Z",
+          "perWeekUsedQuota": 125,
+          "perWeekTotalQuota": 1000
+        }
+      }
+    ]
+  }
+}

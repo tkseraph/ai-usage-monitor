@@ -1,0 +1,6 @@
+{
+  "status_code": 0,
+  "successResponse": {
+    "body": "{\"data\":{\"codingPlanInstanceInfos\":[{\"planName\":\"Expired Starter\",\"status\":\"EXPIRED\",\"codingPlanQuotaInfo\":{\"per5HourUsedQuota\":99,\"per5HourTotalQuota\":100}},{\"planName\":\"Active Pro\",\"status\":\"VALID\",\"codingPlanQuotaInfo\":{\"per5HourUsedQuota\":20,\"per5HourTotalQuota\":1000,\"per5HourQuotaNextRefreshTime\":1786501800000}}]}}"
+  }
+}
