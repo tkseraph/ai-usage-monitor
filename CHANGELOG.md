@@ -46,6 +46,15 @@ All notable changes to this project will be documented in this file.
   configuration and cross-platform startup checks that reserve signed endpoints
   and keys for release CI.
 
+### Fixed
+
+- History monitor choices exclude archived Monitors while preserving their stored
+  snapshots for restore or permanent-delete workflows.
+- Usage-window trends default to the generic weekly or explicit seven-day
+  window, use explicit used percentages, tolerate reviewed window ID changes,
+  and chart only snapshots that actually contain the selected window; legacy
+  missing windows remain unknown instead of being fabricated as zero.
+
 ### Changed
 
 - Application locking is explicitly deferred and no longer appears as a

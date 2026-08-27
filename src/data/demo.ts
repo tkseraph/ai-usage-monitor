@@ -105,12 +105,27 @@ export const DEMO_HISTORY: HistoryPoint[] = DEMO_MONITORS.flatMap((monitor, moni
     const drift = monitor.monitorType === 'api' ? index * (monitorIndex % 2 ? 1.4 : -2.1) : index * -1.7;
     const baseBalance = monitor.balance ?? monitor.budget ?? 100;
     const baseRemaining = monitor.usageWindows[0]?.remainingPercent ?? 75;
+    const usageWindows = monitor.usageWindows.map((window, windowIndex) => {
+      const sourceRemaining = window.remainingPercent
+        ?? (window.usedPercent === undefined ? undefined : 100 - window.usedPercent);
+      if (sourceRemaining === undefined) return { ...window };
+      const remainingPercent = Math.max(
+        0,
+        Math.min(100, sourceRemaining - drift + windowIndex * 0.8),
+      );
+      return {
+        ...window,
+        remainingPercent,
+        usedPercent: 100 - remainingPercent,
+      };
+    });
     return {
       id: `${monitor.id}-${index}`,
       monitorId: monitor.id,
       capturedAt: new Date(Date.now() - daysAgo * 86_400_000).toISOString(),
       balance: monitor.monitorType === 'api' ? Math.max(0, Number((baseBalance + drift).toFixed(2))) : undefined,
       remainingPercent: monitor.monitorType === 'coding' ? Math.max(4, Math.min(100, baseRemaining - drift)) : undefined,
+      usageWindows,
       status: index === 11 && monitor.id === 'glm-team' ? 'error' : 'healthy',
     };
   }),

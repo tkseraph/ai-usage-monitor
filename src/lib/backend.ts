@@ -215,7 +215,13 @@ function appendHistory(monitor: Monitor) {
     monitorId: monitor.id,
     capturedAt: new Date().toISOString(),
     balance: monitor.balance,
+    balanceBreakdown: monitor.balanceBreakdown,
     remainingPercent: monitor.usageWindows[0]?.remainingPercent,
+    cycleSpend: monitor.cycleSpend,
+    budget: monitor.budget,
+    currency: monitor.currency,
+    failureCategory: monitor.failureCategory,
+    usageWindows: monitor.usageWindows,
     status: monitor.status,
   });
   localStorage.setItem(HISTORY_KEY, JSON.stringify(history));

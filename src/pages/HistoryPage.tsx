@@ -9,6 +9,109 @@ import type { HistoryPoint, Monitor, UsageWindow } from '../types';
 
 export type Metric = 'used' | 'balance' | 'spend';
 
+export interface HistoryWindowSelection {
+  key: string;
+  id: string;
+  label: string;
+  normalizedLabel: string;
+  windowDurationSeconds?: number;
+  allowLegacyScalar: boolean;
+}
+
+export function activeHistoryMonitors(monitors: Monitor[]): Monitor[] {
+  return monitors.filter((monitor) => !monitor.archived);
+}
+
+function normalizedWindowLabel(label: string): string {
+  return label.trim().toLocaleLowerCase().replace(/[\s_-]+/g, ' ');
+}
+
+function windowSelection(window: UsageWindow, index: number): HistoryWindowSelection {
+  return {
+    key: window.id,
+    id: window.id,
+    label: window.label,
+    normalizedLabel: normalizedWindowLabel(window.label),
+    windowDurationSeconds: window.windowDurationSeconds,
+    // Before schema 8 only the first window's remaining percent was persisted.
+    allowLegacyScalar: index === 0,
+  };
+}
+
+export function historyWindowOptions(
+  monitor: Monitor | undefined,
+  points: HistoryPoint[],
+): HistoryWindowSelection[] {
+  if (monitor?.usageWindows.length) {
+    return monitor.usageWindows.map(windowSelection);
+  }
+
+  const options: HistoryWindowSelection[] = [];
+  for (const point of [...points].reverse()) {
+    for (const window of point.usageWindows ?? []) {
+      const normalizedLabel = normalizedWindowLabel(window.label);
+      if (options.some((option) => option.id === window.id || option.normalizedLabel === normalizedLabel)) continue;
+      options.push(windowSelection(window, options.length));
+    }
+  }
+  return options;
+}
+
+export function preferredHistoryWindow(
+  windows: HistoryWindowSelection[],
+): HistoryWindowSelection | undefined {
+  const genericWeekly = windows.find((window) => {
+    const label = window.normalizedLabel;
+    return /^(weekly|weekly limit|week|week limit)$/.test(label)
+      || /^(每周|周)(额度|限额|配额|用量|限制|窗口)?$/.test(label);
+  });
+  if (genericWeekly) return genericWeekly;
+
+  const sevenDay = windows.find(
+    (window) => window.windowDurationSeconds === 7 * 24 * 60 * 60,
+  );
+  if (sevenDay) return sevenDay;
+
+  const labeledWeekly = windows.find((window) => (
+    /\bweekly\b|\bweek\b/.test(window.normalizedLabel)
+    || window.normalizedLabel.includes('周')
+  ));
+  return labeledWeekly ?? windows[0];
+}
+
+function matchingWindow(
+  windows: UsageWindow[],
+  selection: HistoryWindowSelection | string | undefined,
+): UsageWindow | undefined {
+  if (!selection) return windows[0];
+  const id = typeof selection === 'string' ? selection : selection.id;
+  const exact = windows.find((window) => window.id === id);
+  if (exact || typeof selection === 'string') return exact;
+
+  const byLabel = windows.filter(
+    (window) => normalizedWindowLabel(window.label) === selection.normalizedLabel,
+  );
+  if (byLabel.length === 1) return byLabel[0];
+
+  if (selection.windowDurationSeconds !== undefined) {
+    const byDuration = windows.filter(
+      (window) => window.windowDurationSeconds === selection.windowDurationSeconds,
+    );
+    if (byDuration.length === 1) return byDuration[0];
+  }
+  return undefined;
+}
+
+function usedPercent(window: UsageWindow | undefined): number | undefined {
+  if (!window) return undefined;
+  if (window.usedPercent !== undefined) return window.usedPercent;
+  if (window.remainingPercent !== undefined) return 100 - window.remainingPercent;
+  if (window.used !== undefined && window.total !== undefined && window.total > 0) {
+    return (window.used / window.total) * 100;
+  }
+  return undefined;
+}
+
 /** Escape one CSV cell per RFC 4180 (quote doubling + quoting on separators). */
 export function csvCell(value: string | number): string {
   const text = String(value);
@@ -21,21 +124,31 @@ export function safeFilename(value: string): string {
 }
 
 /** Whether a history point carries a usable value for the chosen metric. */
-export function metricValue(point: HistoryPoint, metric: Metric, windowId: string | undefined): number | undefined {
+export function metricValue(
+  point: HistoryPoint,
+  metric: Metric,
+  selection: HistoryWindowSelection | string | undefined,
+): number | undefined {
   if (metric === 'balance') return point.balance;
   if (metric === 'spend') return point.cycleSpend;
-  // used percent: prefer the full window set, fall back to the legacy scalar.
+
   const windows = point.usageWindows ?? [];
-  const window: UsageWindow | undefined = windowId
-    ? windows.find((item) => item.id === windowId)
-    : windows[0];
-  const remaining = window?.remainingPercent ?? (windowId ? undefined : point.remainingPercent);
-  return remaining === undefined ? undefined : 100 - remaining;
+  const value = usedPercent(matchingWindow(windows, selection));
+  if (value !== undefined) return value;
+
+  // Schema versions before 8 stored only the first window's remaining percent.
+  // It is safe for the primary selection, but must never be presented as a
+  // secondary/weekly window whose historical value was not captured.
+  const allowLegacyScalar = selection === undefined
+    || (typeof selection !== 'string' && selection.allowLegacyScalar);
+  return windows.length === 0 && allowLegacyScalar && point.remainingPercent !== undefined
+    ? 100 - point.remainingPercent
+    : undefined;
 }
 
 export function HistoryPage({ monitors, history, onClearHistory }: { monitors: Monitor[]; history: HistoryPoint[]; onClearHistory: (monitorId: string) => Promise<void> }) {
   const { t, locale } = useI18n();
-  const available = monitors;
+  const available = useMemo(() => activeHistoryMonitors(monitors), [monitors]);
   const [selectedId, setSelectedId] = useState(available[0]?.id ?? '');
   const [metric, setMetric] = useState<Metric | ''>('');
   const [windowId, setWindowId] = useState<string>('');
@@ -47,21 +160,23 @@ export function HistoryPage({ monitors, history, onClearHistory }: { monitors: M
     .sort((a, b) => (parseDateSafe(a.capturedAt)?.getTime() ?? 0) - (parseDateSafe(b.capturedAt)?.getTime() ?? 0)),
     [history, selected?.id]);
 
-  // Available usage windows across this monitor's history (for the picker).
-  const windows = useMemo(() => {
-    const seen = new Map<string, string>();
-    for (const point of monitorPoints) {
-      for (const window of point.usageWindows ?? []) seen.set(window.id, window.label);
-    }
-    return [...seen.entries()].map(([id, label]) => ({ id, label }));
-  }, [monitorPoints]);
+  // Prefer the monitor's current window identities, then fall back to the most
+  // recent historical set if the current snapshot has none.
+  const windows = useMemo(
+    () => historyWindowOptions(selected, monitorPoints),
+    [selected, monitorPoints],
+  );
 
   const resolvedMetric: Metric = metric || (selected?.monitorType === 'coding'
     ? 'used'
     : selected?.billingMode === 'prepaid'
       ? 'balance'
       : 'spend');
-  const resolvedWindowId = windowId || windows[0]?.id || '';
+  const requestedWindow = windowId
+    ? windows.find((window) => window.key === windowId)
+    : undefined;
+  const resolvedWindow = requestedWindow ?? preferredHistoryWindow(windows);
+  const resolvedWindowKey = resolvedWindow?.key ?? '';
 
   const points = useMemo(() => monitorPoints.map((point) => ({
     ...point,
@@ -69,12 +184,14 @@ export function HistoryPage({ monitors, history, onClearHistory }: { monitors: M
       const date = parseDateSafe(point.capturedAt);
       return date ? new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit' }).format(date) : '—';
     })(),
-    value: metricValue(point, resolvedMetric, resolvedMetric === 'used' ? resolvedWindowId : undefined),
-  })), [monitorPoints, locale, resolvedMetric, resolvedWindowId]);
+    value: metricValue(point, resolvedMetric, resolvedMetric === 'used' ? resolvedWindow : undefined),
+  })), [monitorPoints, locale, resolvedMetric, resolvedWindow]);
 
-  // Only treat the series as chartable when at least one point has a real value;
-  // a row of undefined values must not render an empty axis.
+  // Unknown values stay out of the chart instead of occupying the X axis and
+  // squeezing the real part of a series into the far-right edge.
   const chartable = points.filter((point) => point.value !== undefined);
+  const missingPointCount = points.length - chartable.length;
+  const firstChartableAt = chartable[0]?.capturedAt;
 
   const metricLabel = resolvedMetric === 'used' ? t('used') : resolvedMetric === 'balance' ? t('balance') : t('cycleSpend');
   const metricHeader = resolvedMetric === 'used' ? 'used_percent' : resolvedMetric === 'balance' ? 'balance' : 'cycle_spend';
@@ -113,6 +230,12 @@ export function HistoryPage({ monitors, history, onClearHistory }: { monitors: M
       ? `${Math.round(value)}%`
       : formatMoney(value, currency ?? selected?.currency, locale);
 
+  const coverageNote = resolvedMetric === 'used' && resolvedWindow && missingPointCount > 0
+    ? locale === 'zh-CN'
+      ? `${resolvedWindow.label} 有 ${missingPointCount} 条旧快照未保存该窗口${firstChartableAt ? `；可绘制记录始于 ${formatDateTime(firstChartableAt, locale)}` : ''}。缺失值保持为空，不会补成 0。`
+      : `${missingPointCount} older snapshot${missingPointCount === 1 ? '' : 's'} did not store ${resolvedWindow.label}${firstChartableAt ? `; chartable records begin ${formatDateTime(firstChartableAt, locale)}` : ''}. Missing values remain unknown and are never filled with zero.`
+    : undefined;
+
   return (
     <div className="page">
       <section className="page-heading">
@@ -127,13 +250,13 @@ export function HistoryPage({ monitors, history, onClearHistory }: { monitors: M
         <aside className="history-sidebar panel">
           <label className="field-label" htmlFor="history-monitor">{t('selectMonitor')}</label>
           <select id="history-monitor" value={selected?.id ?? ''} onChange={(event) => { setSelectedId(event.target.value); setMetric(''); setWindowId(''); }} className="full-select">
-            {available.map((monitor) => <option value={monitor.id} key={monitor.id}>{PROVIDER_MAP[monitor.provider].name} · {monitor.accountName}{monitor.archived ? ` · ${locale === 'zh-CN' ? '已归档' : 'Archived'}` : ''}</option>)}
+            {available.map((monitor) => <option value={monitor.id} key={monitor.id}>{PROVIDER_MAP[monitor.provider].name} · {monitor.accountName}</option>)}
           </select>
           <div className="history-account-list">
             {available.map((monitor) => (
               <button key={monitor.id} className={monitor.id === selected?.id ? 'is-active' : ''} onClick={() => { setSelectedId(monitor.id); setMetric(''); setWindowId(''); }}>
                 <ProviderMark provider={monitor.provider} size="sm" />
-                <span><strong>{monitor.accountName}</strong><small>{monitor.product}{monitor.archived ? ` · ${locale === 'zh-CN' ? '已归档' : 'Archived'}` : ''}</small></span>
+                <span><strong>{monitor.accountName}</strong><small>{monitor.product}</small></span>
                 <StatusBadge status={monitor.status} />
               </button>
             ))}
@@ -147,8 +270,8 @@ export function HistoryPage({ monitors, history, onClearHistory }: { monitors: M
                 <div><span className="eyebrow">{PROVIDER_MAP[selected.provider].name}</span><h2>{selected.accountName}</h2></div>
                 <div className="chart-controls">
                   {selected.monitorType === 'coding' && windows.length > 1 && (
-                    <select aria-label={t('usageWindow')} value={resolvedWindowId} onChange={(event) => setWindowId(event.target.value)} className="full-select">
-                      {windows.map((window) => <option value={window.id} key={window.id}>{window.label}</option>)}
+                    <select aria-label={t('usageWindow')} value={resolvedWindowKey} onChange={(event) => setWindowId(event.target.value)} className="full-select">
+                      {windows.map((window) => <option value={window.key} key={window.key}>{window.label}</option>)}
                     </select>
                   )}
                   {selected.monitorType === 'api' && selected.billingMode === 'postpaid' && selected.budget !== undefined && (
@@ -166,7 +289,7 @@ export function HistoryPage({ monitors, history, onClearHistory }: { monitors: M
               {chartable.length ? (
                 <div className="chart-wrap">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={points} margin={{ top: 12, right: 18, left: 0, bottom: 0 }}>
+                    <LineChart data={chartable} margin={{ top: 12, right: 18, left: 0, bottom: 0 }}>
                       <CartesianGrid stroke="var(--border-subtle)" vertical={false} />
                       <XAxis dataKey="label" stroke="var(--text-muted)" tickLine={false} axisLine={false} fontSize={11} />
                       <YAxis stroke="var(--text-muted)" tickLine={false} axisLine={false} fontSize={11} width={42} domain={resolvedMetric === 'used' ? [0, 100] : ['auto', 'auto']} />
@@ -180,6 +303,7 @@ export function HistoryPage({ monitors, history, onClearHistory }: { monitors: M
                   </ResponsiveContainer>
                 </div>
               ) : <div className="empty-chart"><HistoryIcon size={24} /><span>{t('noHistoryForMetric')}</span></div>}
+              {coverageNote && <p className="chart-coverage-note">{coverageNote}</p>}
             </section>
           )}
 
