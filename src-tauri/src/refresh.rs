@@ -33,25 +33,47 @@ async fn refresh_monitor_with_policy(
     id: String,
     origin: RefreshOrigin,
 ) -> Result<Monitor, String> {
+    let provider = state.db.get_record(&id)?.monitor.provider;
+    // Claim first, then serialize Provider I/O and credential/lifecycle mutations.
+    // The RAII claim is also released if this future is cancelled.
+    let claim = state.refresh_claims.claim(&id)?;
+    let _provider = state
+        .provider_gate(provider)
+        .acquire_owned()
+        .await
+        .map_err(|_| "Provider refresh queue is shutting down".to_string())?;
+    let _global = state
+        .global_gate
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| "Refresh scheduler is shutting down".to_string())?;
+    // Drop the claim before releasing execution permits on the return path.
+    let _claim = claim;
+    // Queue wait may have changed authorization, archive state, or cooldown.
     let record = state.db.get_record(&id)?;
+    validate_refresh_eligibility(&state.db, &record, origin, Utc::now())?;
+    refresh_monitor_exclusive(&state, record).await
+}
+
+fn validate_refresh_eligibility(
+    db: &Database,
+    record: &crate::models::MonitorRecord,
+    origin: RefreshOrigin,
+    now: chrono::DateTime<Utc>,
+) -> Result<(), String> {
     if record.monitor.archived {
         return Err("Archived monitors cannot be refreshed".into());
     }
-    let now = Utc::now();
-    let now_text = now.to_rfc3339();
-    // Hard, provider-wide cooldowns (explicit rate-limit / Retry-After) apply to
-    // every refresh origin, including manual single-card and refresh-all.
-    if let Some(until) = state
-        .db
-        .provider_cooldown_until(record.monitor.provider, &now_text)?
-    {
+    if let Some(until) = db.provider_cooldown_until(record.monitor.provider, &now.to_rfc3339())? {
         return Err(format!(
             "This provider is rate limited until {until}; manual refresh cannot bypass it"
         ));
     }
-    // The per-monitor soft backoff only throttles the scheduler; a manual click
-    // is allowed to retry a routine failure early.
     if origin == RefreshOrigin::Scheduled {
+        if !record.monitor.auto_refresh || !db.get_settings()?.auto_refresh_enabled {
+            return Err("Scheduled refresh is disabled".into());
+        }
         if let Some(until) = retry_blocked_until(&record.monitor, now) {
             return Err(format!(
                 "Refresh is paused until {} because a retry delay is active",
@@ -59,33 +81,13 @@ async fn refresh_monitor_with_policy(
             ));
         }
     }
-    {
-        let mut in_flight = state.in_flight.lock().await;
-        if !in_flight.insert(id.clone()) {
-            return Err("already_in_flight".into());
-        }
-    }
-
-    let result = refresh_monitor_exclusive(&state, record).await;
-    state.in_flight.lock().await.remove(&id);
-    result
+    Ok(())
 }
 
 async fn refresh_monitor_exclusive(
     state: &AppState,
     record: crate::models::MonitorRecord,
 ) -> Result<Monitor, String> {
-    let _global = state
-        .global_gate
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| "Refresh scheduler is shutting down".to_string())?;
-    let _provider = state
-        .provider_gate(record.monitor.provider)
-        .acquire_owned()
-        .await
-        .map_err(|_| "Provider refresh queue is shutting down".to_string())?;
     let now = Utc::now();
     let now_text = now.to_rfc3339();
 
@@ -107,6 +109,8 @@ async fn refresh_monitor_exclusive(
     };
 
     let outcome = state.adapters.fetch(&record.monitor, &credential).await;
+    let now = Utc::now();
+    let now_text = now.to_rfc3339();
     let attempts = outcome.attempts;
     match outcome.result {
         Ok(snapshot) => {
@@ -231,7 +235,7 @@ fn next_retry(
             backoff_minutes(failure_count) as u64 * 60
         }
     };
-    Some((*now + Duration::seconds(seconds.min(24 * 60 * 60) as i64)).to_rfc3339())
+    Some((*now + Duration::seconds(seconds.min(365 * 24 * 60 * 60) as i64)).to_rfc3339())
 }
 
 fn backoff_minutes(failure_count: u32) -> i64 {
@@ -289,6 +293,44 @@ mod tests {
             credential_path: Some("env://DEEPSEEK_API_KEY".into()),
             credential_store_key: None,
         }
+    }
+
+    #[test]
+    fn execution_rechecks_new_cooldowns_and_archive_state() {
+        let path =
+            std::env::temp_dir().join(format!("usage-queue-test-{}.sqlite", uuid::Uuid::new_v4()));
+        let db = Database::open(&path).unwrap();
+        let queued = shared_record("queued", false, 10.0);
+        db.insert_monitor(&queued, "2026-08-05T00:00:00Z").unwrap();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-08-05T01:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert!(validate_refresh_eligibility(&db, &queued, RefreshOrigin::Manual, now).is_ok());
+        db.set_provider_cooldown(
+            queued.monitor.provider,
+            "2026-08-05T02:00:00Z",
+            Some("rate_limit"),
+            "2026-08-05T01:00:00Z",
+        )
+        .unwrap();
+        assert!(validate_refresh_eligibility(
+            &db,
+            &db.get_record("queued").unwrap(),
+            RefreshOrigin::Manual,
+            now
+        )
+        .is_err());
+        db.set_archived("queued", true, "2026-08-05T01:00:00Z")
+            .unwrap();
+        assert!(validate_refresh_eligibility(
+            &db,
+            &db.get_record("queued").unwrap(),
+            RefreshOrigin::Manual,
+            now + Duration::hours(3)
+        )
+        .is_err());
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

@@ -8,11 +8,12 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::models::{
     AdapterSnapshot, AlertRule, AppSettings, AuthorizationConnection, BalanceBreakdown,
-    BillingMode, ConnectionMethod, ConnectionRecord, ConnectionStatus, HistoryPoint, Monitor,
-    MonitorRecord, MonitorStatus, MonitorType, ProviderId, SourceAttempt, SourceKind, UsageWindow,
+    BillingMode, ConnectionMethod, ConnectionRecord, ConnectionStatus, HistoryBatch, HistoryCursor,
+    HistoryPoint, Monitor, MonitorRecord, MonitorStatus, MonitorType, ProviderId, SourceAttempt,
+    SourceKind, UsageWindow,
 };
 
-const LATEST_SCHEMA_VERSION: i64 = 10;
+const LATEST_SCHEMA_VERSION: i64 = 11;
 
 #[derive(Clone)]
 pub struct Database {
@@ -135,11 +136,12 @@ impl Database {
     ) -> Result<(), String> {
         let provider = self.get_connection(id)?.connection.provider;
         let scope = crate::capabilities::infer_scope(provider, method, kind);
-        let connection = self.lock()?;
-        let changed = connection
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction().map_err(db_error)?;
+        let changed = transaction
             .execute(
                 "UPDATE authorization_connections SET method = ?2, credential_kind = ?3,
-                   label = ?4, status = 'active', credential_path = ?5,
+                   label = ?4, status = 'active', provider_identity = NULL, credential_path = ?5,
                    credential_store_key = ?6, updated_at = ?7, scope_id = ?8 WHERE id = ?1",
                 params![
                     id,
@@ -156,6 +158,15 @@ impl Database {
         if changed == 0 {
             return Err("Authorization connection not found".into());
         }
+        transaction
+            .execute(
+                "UPDATE monitors SET status = 'stale', next_retry_at = NULL,
+             error_message = 'Authorization changed; awaiting a successful refresh', updated_at = ?2
+             WHERE connection_id = ?1 AND archived = 0",
+                params![id, now],
+            )
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
         Ok(())
     }
 
@@ -201,7 +212,7 @@ impl Database {
             let connection = self.lock()?;
             let changed = connection
                 .execute(
-                    "UPDATE monitors SET connection_id = ?2, updated_at = ?3 WHERE id = ?1",
+                    "UPDATE monitors SET connection_id = ?2, updated_at = ?3, status = 'stale', next_retry_at = NULL, error_message = 'Authorization changed; awaiting a successful refresh' WHERE id = ?1",
                     params![monitor_id, connection_id, now],
                 )
                 .map_err(db_error)?;
@@ -312,11 +323,11 @@ impl Database {
             .map_err(|_| "Could not encode reset credit expiries".to_string())?;
         let source_attempts = serde_json::to_string(attempts)
             .map_err(|_| "Could not encode source attempts".to_string())?;
-        {
-            let connection = self.lock()?;
-            connection
-                .execute(
-                    "UPDATE monitors SET
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction().map_err(db_error)?;
+        transaction
+            .execute(
+                "UPDATE monitors SET
                    provider_identity = ?2, plan_tier = ?3, billing_mode = ?4,
                    currency = ?5, balance = ?6, cycle_spend = ?7, budget = ?8,
                    usage_windows_json = ?9, status = 'healthy', source_kind = ?10,
@@ -327,29 +338,33 @@ impl Database {
                    balance_breakdown_json = ?15, source_attempts_json = ?16,
                    updated_at = ?12
                  WHERE id = ?1",
-                    params![
-                        id,
-                        snapshot.provider_identity,
-                        snapshot.plan_tier,
-                        snapshot.billing_mode.map(BillingMode::as_str),
-                        snapshot.currency,
-                        snapshot.balance,
-                        snapshot.cycle_spend,
-                        snapshot.budget,
-                        windows,
-                        snapshot.source_kind.as_str(),
-                        snapshot.source_label,
-                        now,
-                        snapshot.reset_credit_count.map(i64::from),
-                        reset_credit_expiries,
-                        balance_breakdown,
-                        source_attempts,
-                    ],
-                )
-                .map_err(db_error)?;
-        }
-        let monitor = self.get_record(id)?.monitor;
-        self.insert_snapshot(&monitor, now)?;
+                params![
+                    id,
+                    snapshot.provider_identity,
+                    snapshot.plan_tier,
+                    snapshot.billing_mode.map(BillingMode::as_str),
+                    snapshot.currency,
+                    snapshot.balance,
+                    snapshot.cycle_spend,
+                    snapshot.budget,
+                    windows,
+                    snapshot.source_kind.as_str(),
+                    snapshot.source_label,
+                    now,
+                    snapshot.reset_credit_count.map(i64::from),
+                    reset_credit_expiries,
+                    balance_breakdown,
+                    source_attempts,
+                ],
+            )
+            .map_err(db_error)?;
+        let sql = format!("{} WHERE m.id = ?1", SELECT_MONITOR);
+        let monitor = transaction
+            .query_row(&sql, [id], row_to_record)
+            .map_err(db_error)?
+            .monitor;
+        insert_snapshot_row(&transaction, &monitor, now)?;
+        transaction.commit().map_err(db_error)?;
         Ok(monitor)
     }
 
@@ -387,27 +402,31 @@ impl Database {
     ) -> Result<Monitor, String> {
         let source_attempts = serde_json::to_string(attempts)
             .map_err(|_| "Could not encode source attempts".to_string())?;
-        {
-            let connection = self.lock()?;
-            connection
-                .execute(
-                    "UPDATE monitors SET status = ?2, error_message = ?3, last_attempt_at = ?4,
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction().map_err(db_error)?;
+        transaction
+            .execute(
+                "UPDATE monitors SET status = ?2, error_message = ?3, last_attempt_at = ?4,
                    next_retry_at = ?5, consecutive_failures = consecutive_failures + 1,
                    failure_category = ?6, source_attempts_json = ?7, updated_at = ?4 WHERE id = ?1",
-                    params![
-                        id,
-                        status.as_str(),
-                        message,
-                        now,
-                        next_retry_at,
-                        failure_category,
-                        source_attempts,
-                    ],
-                )
-                .map_err(db_error)?;
-        }
-        let monitor = self.get_record(id)?.monitor;
-        self.insert_snapshot(&monitor, now)?;
+                params![
+                    id,
+                    status.as_str(),
+                    message,
+                    now,
+                    next_retry_at,
+                    failure_category,
+                    source_attempts,
+                ],
+            )
+            .map_err(db_error)?;
+        let sql = format!("{} WHERE m.id = ?1", SELECT_MONITOR);
+        let monitor = transaction
+            .query_row(&sql, [id], row_to_record)
+            .map_err(db_error)?
+            .monitor;
+        insert_snapshot_row(&transaction, &monitor, now)?;
+        transaction.commit().map_err(db_error)?;
         Ok(monitor)
     }
 
@@ -614,37 +633,62 @@ impl Database {
             ),
         };
         let mut statement = connection.prepare(sql).map_err(db_error)?;
-        let map_row = |row: &Row<'_>| -> rusqlite::Result<HistoryPoint> {
-            let status: String = row.get(5)?;
-            let windows_json: Option<String> = row.get(10)?;
-            let usage_windows: Vec<UsageWindow> = windows_json
-                .and_then(|raw| serde_json::from_str(&raw).ok())
-                .unwrap_or_default();
-            let balance_breakdown = row
-                .get::<_, Option<String>>(11)?
-                .and_then(|raw| serde_json::from_str::<BalanceBreakdown>(&raw).ok());
-            Ok(HistoryPoint {
-                id: row.get(0)?,
-                monitor_id: row.get(1)?,
-                captured_at: row.get(2)?,
-                balance: row.get(3)?,
-                balance_breakdown,
-                remaining_percent: row.get(4)?,
-                status: MonitorStatus::parse(&status).ok_or_else(|| invalid_value("status"))?,
-                cycle_spend: row.get(6)?,
-                budget: row.get(7)?,
-                currency: row.get(8)?,
-                failure_category: row.get(9)?,
-                usage_windows,
-            })
-        };
         if let Some(id) = parameter {
-            let rows = statement.query_map([id], map_row).map_err(db_error)?;
+            let rows = statement.query_map([id], history_row).map_err(db_error)?;
             rows.map(|row| row.map_err(db_error)).collect()
         } else {
-            let rows = statement.query_map([], map_row).map_err(db_error)?;
+            let rows = statement.query_map([], history_row).map_err(db_error)?;
             rows.map(|row| row.map_err(db_error)).collect()
         }
+    }
+
+    /// Bounded, newest-first keyset pagination for UI only. Backups keep the
+    /// full-history API. Julian days preserve ordering across RFC3339 offsets.
+    pub fn list_history_page(
+        &self,
+        id: &str,
+        since: Option<&str>,
+        before: Option<&HistoryCursor>,
+        limit: u32,
+    ) -> Result<HistoryBatch, String> {
+        let limit = limit.clamp(1, 1000) as usize;
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, monitor_id, captured_at, balance, remaining_percent, status,
+                    cycle_spend, budget, currency, failure_category, usage_windows_json, balance_breakdown_json
+             FROM snapshots WHERE monitor_id = ?1
+             AND (?2 IS NULL OR julianday(captured_at) >= julianday(?2))
+             AND (?3 IS NULL OR (julianday(captured_at), id) < (julianday(?3), ?4))
+             ORDER BY julianday(captured_at) DESC, id DESC LIMIT ?5"
+        ).map_err(db_error)?;
+        let mut points = statement
+            .query_map(
+                params![
+                    id,
+                    since,
+                    before.map(|c| c.captured_at.as_str()),
+                    before.map(|c| c.id.as_str()),
+                    limit + 1
+                ],
+                history_row,
+            )
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?;
+        let has_more = points.len() > limit;
+        points.truncate(limit);
+        let next_cursor = if has_more {
+            points.last().map(|p| HistoryCursor {
+                captured_at: p.captured_at.clone(),
+                id: p.id.clone(),
+            })
+        } else {
+            None
+        };
+        Ok(HistoryBatch {
+            points,
+            next_cursor,
+        })
     }
 
     pub fn clear_history(&self, monitor_id: Option<&str>) -> Result<usize, String> {
@@ -884,11 +928,6 @@ impl Database {
         Ok(())
     }
 
-    fn insert_snapshot(&self, monitor: &Monitor, captured_at: &str) -> Result<(), String> {
-        let connection = self.lock()?;
-        insert_snapshot_row(&connection, monitor, captured_at)
-    }
-
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
         self.connection
             .lock()
@@ -977,6 +1016,7 @@ fn migrate(connection: &mut Connection) -> Result<(), String> {
             8 => MIGRATION_8,
             9 => MIGRATION_9,
             10 => MIGRATION_10,
+            11 => MIGRATION_11,
             _ => return Err("The local database migration is unavailable".into()),
         };
         let transaction = connection.transaction().map_err(db_error)?;
@@ -1574,6 +1614,36 @@ fn db_error(_error: rusqlite::Error) -> String {
     "The local database operation failed".to_string()
 }
 
+fn history_row(row: &Row<'_>) -> rusqlite::Result<HistoryPoint> {
+    let status: String = row.get(5)?;
+    let windows_json: Option<String> = row.get(10)?;
+    let usage_windows: Vec<UsageWindow> = windows_json
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let balance_breakdown = row
+        .get::<_, Option<String>>(11)?
+        .and_then(|raw| serde_json::from_str::<BalanceBreakdown>(&raw).ok());
+    Ok(HistoryPoint {
+        id: row.get(0)?,
+        monitor_id: row.get(1)?,
+        captured_at: row.get(2)?,
+        balance: row.get(3)?,
+        balance_breakdown,
+        remaining_percent: row.get(4)?,
+        status: MonitorStatus::parse(&status).ok_or_else(|| invalid_value("status"))?,
+        cycle_spend: row.get(6)?,
+        budget: row.get(7)?,
+        currency: row.get(8)?,
+        failure_category: row.get(9)?,
+        usage_windows,
+    })
+}
+
+const MIGRATION_11: &str = "
+CREATE INDEX IF NOT EXISTS idx_snapshots_monitor_time_id
+ON snapshots(monitor_id, julianday(captured_at), id);
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1632,6 +1702,50 @@ mod tests {
     }
 
     #[test]
+    fn history_pages_keep_equal_instants_and_monitor_boundaries() {
+        let (db, path) = test_db();
+        db.insert_monitor(&record(), "2026-08-01T00:00:00Z")
+            .unwrap();
+        let mut other = record();
+        other.monitor.id = "other".into();
+        db.insert_monitor(&other, "2026-08-01T00:00:00Z").unwrap();
+        for (id, monitor, time) in [
+            ("a", "monitor-1", "2026-08-02T00:00:00Z"),
+            ("b", "monitor-1", "2026-08-02T08:00:00+08:00"),
+            ("c", "monitor-1", "2026-08-02T00:00:00Z"),
+            ("old", "monitor-1", "2026-07-01T00:00:00Z"),
+            ("foreign", "other", "2026-08-02T00:00:00Z"),
+        ] {
+            db.connection.lock().unwrap().execute(
+                "INSERT INTO snapshots(id,monitor_id,captured_at,status) VALUES (?1,?2,?3,'healthy')", params![id,monitor,time]
+            ).unwrap();
+        }
+        let one = db
+            .list_history_page("monitor-1", Some("2026-08-01T00:00:00Z"), None, 2)
+            .unwrap();
+        assert_eq!(
+            one.points.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["c", "b"]
+        );
+        let two = db
+            .list_history_page(
+                "monitor-1",
+                Some("2026-08-01T00:00:00Z"),
+                one.next_cursor.as_ref(),
+                2,
+            )
+            .unwrap();
+        assert_eq!(
+            two.points.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["a"]
+        );
+        assert!(two.next_cursor.is_none());
+        assert_eq!(db.list_history(None).unwrap().len(), 5); // backup still complete
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn new_database_applies_all_schema_migrations() {
         let (db, path) = test_db();
         let connection = db.connection.lock().unwrap();
@@ -1670,7 +1784,7 @@ mod tests {
                    applied_at TEXT NOT NULL
                  );
                  INSERT INTO schema_migrations (version, applied_at)
-                 VALUES (11, '2026-08-05T00:00:00Z');",
+                 VALUES (12, '2026-08-05T00:00:00Z');",
             )
             .unwrap();
         drop(connection);
@@ -1943,6 +2057,36 @@ mod tests {
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].balance_breakdown, failed.balance_breakdown);
         assert_eq!(history[1].balance_breakdown, failed.balance_breakdown);
+        db.connection.lock().unwrap().execute_batch(
+            "CREATE TRIGGER reject_snapshot BEFORE INSERT ON snapshots BEGIN SELECT RAISE(ABORT, 'injected test failure'); END;"
+        ).unwrap();
+        let mut replacement = snapshot.clone();
+        replacement.balance = Some(999.0);
+        assert!(db
+            .update_success("monitor-1", &replacement, "2026-08-01T00:30:00Z")
+            .is_err());
+        assert_eq!(
+            db.get_record("monitor-1").unwrap().monitor.balance,
+            Some(42.5)
+        );
+        assert!(db
+            .update_failure(
+                "monitor-1",
+                MonitorStatus::Stale,
+                "test",
+                "2026-08-01T00:40:00Z",
+                None,
+                Some("network")
+            )
+            .is_err());
+        assert_eq!(
+            db.get_record("monitor-1")
+                .unwrap()
+                .monitor
+                .consecutive_failures,
+            failed.consecutive_failures
+        );
+        assert_eq!(db.list_history(Some("monitor-1")).unwrap().len(), 2);
         drop(db);
         let _ = std::fs::remove_file(path);
     }
@@ -2277,7 +2421,14 @@ mod tests {
             stored.credential_path.as_deref(),
             Some("env://DEEPSEEK_API_KEY")
         );
-        assert_eq!(stored.monitor.status, MonitorStatus::AuthRequired);
+        assert_eq!(stored.monitor.status, MonitorStatus::Stale);
+        assert_eq!(stored.connection_status, ConnectionStatus::Active);
+        assert!(stored
+            .monitor
+            .error_message
+            .as_deref()
+            .unwrap()
+            .contains("Authorization changed"));
 
         drop(db);
         let _ = std::fs::remove_file(path);

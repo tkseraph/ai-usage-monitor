@@ -15,7 +15,7 @@ import { useI18n } from './lib/i18n';
 import { AccountsPage } from './pages/AccountsPage';
 import { MonitorPage } from './pages/MonitorPage';
 import { SettingsPage } from './pages/SettingsPage';
-import type { AlertRule, AppSettings, AuthorizationConnection, HistoryPoint, Monitor, MonitorType, PageId } from './types';
+import type { AlertRule, AppSettings, AuthorizationConnection, Monitor, MonitorType, PageId } from './types';
 
 const HistoryPage = lazy(() => import('./pages/HistoryPage').then((module) => ({ default: module.HistoryPage })));
 
@@ -37,7 +37,6 @@ export default function App() {
   const [page, setPage] = useState<PageId>('coding');
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [connections, setConnections] = useState<AuthorizationConnection[]>([]);
-  const [history, setHistory] = useState<HistoryPoint[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [refreshingIds, setRefreshingIds] = useState<Set<string>>(new Set());
@@ -83,22 +82,19 @@ export default function App() {
   }, [locale, updateState]);
 
   const reload = useCallback(async () => {
-    const [monitorData, connectionData, historyData] = await Promise.all([
+    const [monitorData, connectionData] = await Promise.all([
       backend.listMonitors(true),
       backend.listConnections(),
-      backend.listHistory(),
     ]);
     setMonitors(monitorData);
     setConnections(connectionData);
-    setHistory(historyData);
   }, []);
 
   useEffect(() => {
-    Promise.all([backend.listMonitors(true), backend.listConnections(), backend.listHistory(), backend.getSettings(), currentAppVersion(), notificationPermission()])
-      .then(([monitorData, connectionData, historyData, appSettings, version, permission]) => {
+    Promise.all([backend.listMonitors(true), backend.listConnections(), backend.getSettings(), currentAppVersion(), notificationPermission()])
+      .then(([monitorData, connectionData, appSettings, version, permission]) => {
         setMonitors(monitorData);
         setConnections(connectionData);
-        setHistory(historyData);
         setSettings(appSettings);
         setAppVersion(version);
         setNotificationPermissionState(permission);
@@ -160,8 +156,7 @@ export default function App() {
     try {
       const refreshed = await backend.refreshMonitor(id);
       setMonitors((current) => current.map((monitor) => monitor.id === id ? refreshed : monitor));
-      const [nextHistory, nextConnections] = await Promise.all([backend.listHistory(), backend.listConnections()]);
-      setHistory(nextHistory);
+      const nextConnections = await backend.listConnections();
       setConnections(nextConnections);
     } catch (error) {
       setToast(error instanceof Error ? error.message : String(error));
@@ -408,7 +403,7 @@ export default function App() {
         <div className="page-container">
           {page === 'coding' && <MonitorPage type="coding" monitors={monitors} refreshingIds={refreshingIds} refreshAllPending={refreshAllType === 'coding'} showUsagePace={settings.showUsagePace} onRefresh={refreshOne} onRefreshAll={() => refreshAll('coding')} onToggleAutoRefresh={toggleAuto} onArchive={(id) => archive(id, true)} onAddAccount={() => openAdd('coding')} />}
           {page === 'api' && <MonitorPage type="api" monitors={monitors} refreshingIds={refreshingIds} refreshAllPending={refreshAllType === 'api'} showUsagePace={settings.showUsagePace} onRefresh={refreshOne} onRefreshAll={() => refreshAll('api')} onToggleAutoRefresh={toggleAuto} onArchive={(id) => archive(id, true)} onAddAccount={() => openAdd('api')} />}
-          {page === 'history' && <Suspense fallback={<div className="page-loading"><span className="spinner" /></div>}><HistoryPage monitors={monitors} history={history} onClearHistory={clearHistory} /></Suspense>}
+          {page === 'history' && <Suspense fallback={<div className="page-loading"><span className="spinner" /></div>}><HistoryPage monitors={monitors} onClearHistory={clearHistory} /></Suspense>}
           {page === 'accounts' && <AccountsPage monitors={monitors} connections={connections} onAdd={() => openAdd()} onToggleAutoRefresh={toggleAuto} onArchive={archive} onDelete={requestDeleteMonitor} onDeleteConnection={deleteConnection} onReauthorize={setReauthorizingMonitor} onConfigureAlerts={setAlertRuleMonitor} />}
           {page === 'settings' && <SettingsPage settings={settings} notificationPermissionState={notificationPermissionState} updateState={updateState} appVersion={appVersion} onChange={saveSettings} onToggleNotifications={toggleNotifications} onTestNotification={testNotification} onCheckForUpdates={() => checkUpdates(true)} onInstallUpdate={installUpdate} onExportBackup={exportBackup} onImportBackup={importBackup} onExportDiagnostics={exportDiagnostics} />}
         </div>

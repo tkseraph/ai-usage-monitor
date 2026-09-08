@@ -229,6 +229,9 @@ export interface HistoryPoint {
   usageWindows?: UsageWindow[];
 }
 
+export interface HistoryCursor { capturedAt: string; id: string }
+export interface HistoryBatch { points: HistoryPoint[]; nextCursor: HistoryCursor | null }
+
 export interface AppSettings {
   autoRefreshEnabled: boolean;
   refreshIntervalMinutes: number;

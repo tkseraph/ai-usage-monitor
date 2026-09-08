@@ -1,7 +1,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use tauri::AppHandle;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 
 use crate::{
     adapters::AdapterRegistry,
@@ -21,7 +21,7 @@ pub struct AppState {
     pub delegated_oauth_sessions: DelegatedCliOAuthManager,
     pub global_gate: Arc<Semaphore>,
     provider_gates: ProviderGates,
-    pub in_flight: Arc<Mutex<HashSet<String>>>,
+    pub refresh_claims: RefreshClaims,
 }
 
 #[derive(Clone)]
@@ -54,7 +54,7 @@ impl AppState {
                 google: Arc::new(Semaphore::new(1)),
                 anthropic: Arc::new(Semaphore::new(1)),
             },
-            in_flight: Arc::new(Mutex::new(HashSet::new())),
+            refresh_claims: RefreshClaims::default(),
         }
     }
 
@@ -68,5 +68,50 @@ impl AppState {
             ProviderId::Google => self.provider_gates.google.clone(),
             ProviderId::Anthropic => self.provider_gates.anthropic.clone(),
         }
+    }
+}
+
+/// Cancellation-safe per-Monitor claim; no async work or secrets in Drop.
+#[derive(Clone, Default)]
+pub struct RefreshClaims(Arc<std::sync::Mutex<HashSet<String>>>);
+
+impl RefreshClaims {
+    pub fn claim(&self, id: &str) -> Result<RefreshClaim, String> {
+        let mut ids = self
+            .0
+            .lock()
+            .map_err(|_| "Refresh claims unavailable".to_string())?;
+        if !ids.insert(id.to_owned()) {
+            return Err("already_in_flight".into());
+        }
+        Ok(RefreshClaim {
+            claims: self.clone(),
+            id: id.to_owned(),
+        })
+    }
+}
+
+pub struct RefreshClaim {
+    claims: RefreshClaims,
+    id: String,
+}
+impl Drop for RefreshClaim {
+    fn drop(&mut self) {
+        if let Ok(mut ids) = self.claims.0.lock() {
+            ids.remove(&self.id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dropped_claim_allows_retry_and_duplicate_claim_is_rejected() {
+        let claims = RefreshClaims::default();
+        let claim = claims.claim("monitor").unwrap();
+        assert!(claims.claim("monitor").is_err());
+        drop(claim);
+        assert!(claims.claim("monitor").is_ok());
     }
 }

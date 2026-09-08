@@ -68,6 +68,8 @@ pub fn run() {
             commands::delete_connection,
             commands::switch_monitor_connection,
             commands::list_history,
+            commands::list_history_page,
+            commands::updater_available,
             commands::clear_history,
             commands::refresh_monitor,
             commands::refresh_all,

@@ -96,7 +96,7 @@ impl ProviderAdapter for CodexUsageAdapter {
                 .pointer(&format!("/rate_limit/{key}"))
                 .or_else(|| payload.get(key));
             if let Some(value) = value {
-                if let Some(window) = parse_window(value, fallback, windows.len()) {
+                if let Some(window) = parse_window(value, fallback, key) {
                     windows.push(window);
                 }
             }
@@ -139,7 +139,7 @@ impl ProviderAdapter for CodexUsageAdapter {
     }
 }
 
-fn parse_window(value: &Value, fallback: &str, index: usize) -> Option<UsageWindow> {
+fn parse_window(value: &Value, fallback: &str, key: &str) -> Option<UsageWindow> {
     let used_percent = value
         .get("used_percent")
         .or_else(|| value.get("usedPercent"))
@@ -171,7 +171,7 @@ fn parse_window(value: &Value, fallback: &str, index: usize) -> Option<UsageWind
                 .or_else(|| raw.as_str().map(str::to_owned))
         });
     Some(UsageWindow {
-        id: format!("codex-window-{index}"),
+        id: format!("codex-{key}"),
         label,
         remaining_percent,
         used_percent: Some(used_percent),
@@ -245,10 +245,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn provider_keys_not_array_positions_identify_windows() {
+        let value = json!({"used_percent":12, "limit_window_seconds":604800});
+        assert_eq!(
+            parse_window(&value, "Secondary limit", "secondary_window")
+                .unwrap()
+                .id,
+            "codex-secondary_window"
+        );
+        assert_ne!(
+            parse_window(&value, "Primary limit", "primary_window")
+                .unwrap()
+                .id,
+            "codex-secondary_window"
+        );
+    }
+
+    #[test]
     fn labels_known_codex_windows_and_calculates_remaining() {
         let data =
             json!({"used_percent": 24.5, "limit_window_seconds": 18000, "reset_at": 1785900000});
-        let window = parse_window(&data, "Primary", 0).unwrap();
+        let window = parse_window(&data, "Primary", "primary_window").unwrap();
         assert_eq!(window.label, "5-hour limit");
         assert_eq!(window.remaining_percent, Some(75.5));
         assert_eq!(window.window_duration_seconds, Some(18_000));

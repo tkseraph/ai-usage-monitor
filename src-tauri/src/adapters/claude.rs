@@ -69,7 +69,7 @@ fn parse_snapshot(payload: &Value) -> Result<AdapterSnapshot, AdapterError> {
     let mut windows = Vec::new();
     for (key, label) in candidates {
         if let Some(data) = payload.get(key).filter(|value| value.is_object()) {
-            if let Some(window) = parse_window(data, label, windows.len()) {
+            if let Some(window) = parse_window(data, label, key) {
                 windows.push(window);
             }
         }
@@ -102,7 +102,7 @@ fn parse_snapshot(payload: &Value) -> Result<AdapterSnapshot, AdapterError> {
     })
 }
 
-fn parse_window(data: &Value, fallback: &str, index: usize) -> Option<UsageWindow> {
+fn parse_window(data: &Value, fallback: &str, key: &str) -> Option<UsageWindow> {
     let used_percent = data
         .get("utilization")
         .or_else(|| data.get("used_percent"))
@@ -122,7 +122,7 @@ fn parse_window(data: &Value, fallback: &str, index: usize) -> Option<UsageWindo
         .unwrap_or(fallback)
         .to_string();
     Some(UsageWindow {
-        id: format!("claude-window-{index}"),
+        id: format!("claude-{key}"),
         label,
         remaining_percent: Some(100.0 - used_percent),
         used_percent: Some(used_percent),
@@ -134,9 +134,10 @@ fn parse_window(data: &Value, fallback: &str, index: usize) -> Option<UsageWindo
         estimated_reset: Some(false),
         window_duration_seconds: match fallback {
             "5-hour limit" => Some(5 * 60 * 60),
-            "Weekly limit" | "Weekly all-model limit" | "Weekly Sonnet limit" => {
-                Some(7 * 24 * 60 * 60)
-            }
+            "Weekly limit"
+            | "Weekly all-model limit"
+            | "Weekly Sonnet limit"
+            | "Weekly Opus limit" => Some(7 * 24 * 60 * 60),
             _ => None,
         },
     })
@@ -146,6 +147,15 @@ fn parse_window(data: &Value, fallback: &str, index: usize) -> Option<UsageWindo
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn semantic_ids_survive_absent_earlier_windows() {
+        let full = parse_snapshot(&json!({"five_hour":{"utilization":80}, "seven_day":{"utilization":12}, "seven_day_sonnet":{"utilization":77}})).unwrap();
+        let partial = parse_snapshot(&json!({"seven_day":{"utilization":12}})).unwrap();
+        assert_eq!(full.usage_windows[1].id, partial.usage_windows[0].id);
+        assert_eq!(partial.usage_windows[0].id, "claude-seven_day");
+        assert_ne!(full.usage_windows[1].id, full.usage_windows[2].id);
+    }
 
     #[test]
     fn parses_full_usage_payload_with_multiple_windows() {

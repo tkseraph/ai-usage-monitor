@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Hide archived monitors in History and prefer Weekly for the default window.
+- Serialize authorization changes, connection removal, and monitor lifecycle
+  operations with Provider refreshes; recheck eligibility after queue waits.
+- Release refresh claims on cancellation and commit monitor values and history
+  snapshots atomically. Reauthorization keeps old values explicitly stale.
+- Give Codex/Claude windows stable Provider-field IDs; reject mismatched model
+  scopes and positional ID reuse. Unattributed legacy primary values have a
+  separate history option and are never labeled as Weekly.
+- Retain historical-only windows, show free-tier usage and actual budgets, and
+  render/export original snapshot currencies without mixing monetary series.
+- Keep monitor selection visible at narrow desktop widths. Preserve interior
+  missing/failure samples as gaps on a real timestamp axis.
+- Fail native startup checks on signal exits as well as early numeric exits.
+- Report unsigned/unconfigured updater channels as unavailable, not check errors.
+
+### Changed
+
+- Load history only when its page is open, using selected-monitor keyset pages
+  of 500 rows and 7/30/90/365-day or all-history filters. CSV exports explicitly
+  cover the loaded selection, with currency/window columns and formula escaping.
+- Schema 11 adds a monitor/time/ID history index without rewriting snapshot values.
+- Add native rollback/pagination tests, history interaction and stale-response
+  tests, and synthetic native-startup regression checks.
+
 ## [1.0.0] - 2026-08-12
 
 ### Added
@@ -45,15 +71,6 @@ All notable changes to this project will be documented in this file.
 - Safe empty updater defaults for development and unsigned bundles, with
   configuration and cross-platform startup checks that reserve signed endpoints
   and keys for release CI.
-
-### Fixed
-
-- History monitor choices exclude archived Monitors while preserving their stored
-  snapshots for restore or permanent-delete workflows.
-- Usage-window trends default to the generic weekly or explicit seven-day
-  window, use explicit used percentages, tolerate reviewed window ID changes,
-  and chart only snapshots that actually contain the selected window; legacy
-  missing windows remain unknown instead of being fabricated as zero.
 
 ### Changed
 

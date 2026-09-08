@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   activeHistoryMonitors,
+  defaultHistoryMetric,
   csvCell,
   historyWindowOptions,
   metricValue,
@@ -83,6 +84,7 @@ describe('metricValue', () => {
 
   it('matches the same historical window after its adapter id changes', () => {
     const selection = {
+      provider: 'openai' as const,
       key: 'weekly-new',
       id: 'weekly-new',
       label: 'Weekly limit',
@@ -149,7 +151,7 @@ describe('history monitor and window selection', () => {
       }],
     })]);
     expect(options.map((option) => option.id)).toEqual(['five-hour-current', 'weekly-current']);
-    expect(options[0].allowLegacyScalar).toBe(true);
+    expect(options[0].allowLegacyScalar).toBe(false);
     expect(options[1].allowLegacyScalar).toBe(false);
   });
 
@@ -222,4 +224,45 @@ describe('safeFilename', () => {
     expect(safeFilename('   ')).toBe('monitor');
     expect(safeFilename('')).toBe('monitor');
   });
+});
+
+describe('strict history identity and metric regressions', () => {
+  it('does not reuse a positional ID for the wrong window', () => {
+    const options = historyWindowOptions({...monitor('m1'), usageWindows: [{id:'claude-window-0', label:'Weekly limit', windowDurationSeconds:604800}]}, []);
+    const p = point({usageWindows:[
+      {id:'claude-window-0',label:'5-hour limit',usedPercent:80,windowDurationSeconds:18000},
+      {id:'claude-window-1',label:'Weekly limit',usedPercent:12,windowDurationSeconds:604800},
+    ]});
+    expect(metricValue(p, 'used', options[0])).toBe(12);
+    expect(metricValue(point({remainingPercent:20}), 'used', options[0])).toBeUndefined();
+  });
+  it('never substitutes a Sonnet week for the all-model week', () => {
+    const weekly = historyWindowOptions(monitor('m1'), [])[1];
+    expect(metricValue(point({usageWindows:[{id:'sonnet',label:'Weekly Sonnet limit',usedPercent:77,windowDurationSeconds:604800}]}),'used',weekly)).toBeUndefined();
+  });
+  it('keeps historical-only windows and labels legacy data separately', () => {
+    const options = historyWindowOptions({...monitor('m1'),usageWindows:[{id:'short',label:'5-hour limit'}]}, [
+      point({remainingPercent:20}), point({usageWindows:[{id:'week',label:'Weekly limit'}]}),
+    ]);
+    expect(options.map(o=>o.label)).toEqual(['5-hour limit','Weekly limit','Legacy primary window']);
+    expect(metricValue(point({remainingPercent:20}), 'used', options[2])).toBe(80);
+    expect(metricValue(point({remainingPercent:20}), 'used', options[1])).toBeUndefined();
+  });
+  it('does not merge different units or conflicting durations', () => {
+    const selection = historyWindowOptions(monitor('m1'), [])[1];
+    expect(metricValue(point({usageWindows:[{id:selection.id,label:selection.label,usedPercent:9,windowDurationSeconds:18000}]}),'used',selection)).toBeUndefined();
+    expect(metricValue(point({usageWindows:[{id:selection.id,label:selection.label,usedPercent:9,unit:'requests'}]}),'used',selection)).toBeUndefined();
+  });
+  it('uses free-tier usage, actual budget, and rejects nonfinite values', () => {
+    expect(defaultHistoryMetric({...monitor('m1'), monitorType:'api',billingMode:'free_tier'})).toBe('used');
+    expect(metricValue(point({balance:12,budget:100}), 'budget',undefined)).toBe(100);
+    expect(metricValue(point({balance:NaN}), 'balance',undefined)).toBeUndefined();
+    expect(metricValue(point({usageWindows:[{id:'w',label:'Weekly',usedPercent:Infinity}]}), 'used','w')).toBeUndefined();
+  });
+});
+
+it('CSV neutralizes string formula cells but preserves numeric values', () => {
+  expect(csvCell('=1+1')).toBe("'=1+1");
+  expect(csvCell(' +SUM(A1:A2)')).toBe("' +SUM(A1:A2)");
+  expect(csvCell(-12)).toBe('-12');
 });

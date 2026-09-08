@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater';
 import { getVersion } from '@tauri-apps/api/app';
 import { isTauriRuntime } from './backend';
@@ -42,6 +43,9 @@ export async function checkForAppUpdate(): Promise<AppUpdateState> {
   }
 
   try {
+    if (!await invoke<boolean>('updater_available')) {
+      return {status: 'unavailable', currentVersion, message: '此构建未配置签名更新通道 / No signed update channel is configured for this build.'};
+    }
     const { check } = await import('@tauri-apps/plugin-updater');
     const update = await check({ timeout: 20_000 });
     if (!update) return { status: 'up_to_date', currentVersion };

@@ -11,6 +11,8 @@ import type {
   DelegatedCliOAuthSessionView,
   DiagnosticExportResult,
   HistoryPoint,
+  HistoryBatch,
+  HistoryCursor,
   Monitor,
   MonitorType,
   OAuthCapability,
@@ -507,6 +509,19 @@ export const backend = {
     if (isTauriRuntime()) return invoke<HistoryPoint[]>('list_history', { monitorId: monitorId ?? null });
     const all = readDemoHistory();
     return monitorId ? all.filter((point) => point.monitorId === monitorId) : all;
+  },
+
+  async listHistoryPage(monitorId: string, since?: string, before?: HistoryCursor, limit = 500): Promise<HistoryBatch> {
+    limit = Math.max(1, Math.min(1000, limit));
+    if (isTauriRuntime()) return invoke<HistoryBatch>('list_history_page', {monitorId, since: since ?? null, before: before ?? null, limit});
+    const points = readDemoHistory().filter(p => p.monitorId === monitorId
+      && (!since || Date.parse(p.capturedAt) >= Date.parse(since))
+      && (!before || Date.parse(p.capturedAt) < Date.parse(before.capturedAt)
+        || (Date.parse(p.capturedAt) === Date.parse(before.capturedAt) && p.id < before.id)))
+      .sort((a,b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    const batch = points.slice(0, limit);
+    const last = batch.at(-1);
+    return { points: batch, nextCursor: points.length > limit && last ? {capturedAt: last.capturedAt, id: last.id} : null };
   },
 
   async clearHistory(monitorId?: string): Promise<number> {

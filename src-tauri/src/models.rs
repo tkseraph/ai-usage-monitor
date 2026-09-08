@@ -478,6 +478,20 @@ pub struct HistoryPoint {
     pub usage_windows: Vec<UsageWindow>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCursor {
+    pub captured_at: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryBatch {
+    pub points: Vec<HistoryPoint>,
+    pub next_cursor: Option<HistoryCursor>,
+}
+
 /// One skipped/failed entry in a batch refresh, with a stable reason so the
 /// UI can distinguish cooldown, in-flight, and genuine failures.
 #[derive(Debug, Clone, Serialize)]

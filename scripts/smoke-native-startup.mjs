@@ -33,12 +33,12 @@ const finish = (code, signal) => {
   if (completed) return;
   completed = true;
   clearTimeout(timer);
-  if (code !== null) {
-    console.error(`Native app exited before the ${startupMs}ms startup budget (code ${code}, signal ${signal ?? 'none'}).`);
-    if (stdout) console.error(`stdout:\n${stdout}`);
-    if (stderr) console.error(`stderr:\n${stderr}`);
-    process.exit(1);
-  }
+  // Any exit before the timer fires is a failure, including signal exits
+  // (Node reports code=null for SIGTERM/SIGSEGV/etc.).
+  console.error(`Native app exited before the ${startupMs}ms startup budget (code ${code}, signal ${signal ?? 'none'}).`);
+  if (stdout) console.error(`stdout:\n${stdout}`);
+  if (stderr) console.error(`stderr:\n${stderr}`);
+  process.exit(1);
 };
 child.once('exit', finish);
 child.once('error', (error) => {
@@ -52,6 +52,7 @@ timer = setTimeout(() => {
   child.removeListener('exit', finish);
   if (process.platform === 'win32') {
     const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    killer.once('exit', (code) => { if (code !== 0) process.exitCode = 1; });
     killer.once('error', (error) => {
       console.error(`Native app passed startup, but cleanup failed: ${error.message}`);
       process.exitCode = 1;

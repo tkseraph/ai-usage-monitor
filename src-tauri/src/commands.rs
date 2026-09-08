@@ -23,7 +23,7 @@ use crate::{
         OAuthCapability, ProviderId, ReauthorizeMonitorInput, SetAlertRuleInput, SourceAttempt,
         SourceKind, SwitchMonitorConnectionInput,
     },
-    refresh::{refresh_monitor_after_authorization, refresh_monitor_inner, refresh_monitor_manual},
+    refresh::{refresh_monitor_after_authorization, refresh_monitor_manual},
     state::AppState,
 };
 
@@ -224,7 +224,13 @@ pub fn finalize_oauth_authorization(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn delete_connection(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub async fn delete_connection(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let provider = state.db.get_connection(&id)?.connection.provider;
+    let _permit = state
+        .provider_gate(provider)
+        .acquire_owned()
+        .await
+        .map_err(|_| "Provider queue is shutting down".to_string())?;
     let record = state.db.get_connection(&id)?;
     if record.connection.linked_monitor_count > 0 {
         return Err("Disconnect all linked monitors before removing this connection".into());
@@ -247,11 +253,26 @@ pub fn delete_connection(state: State<'_, AppState>, id: String) -> Result<(), S
     state.db.delete_connection(&id)
 }
 
+// Share the Provider execution gate with refreshes. A credential/connection
+// mutation cannot overtake an in-flight response and then receive its old data.
+async fn lock_monitor_provider(
+    state: &AppState,
+    id: &str,
+) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    let provider = state.db.get_record(id)?.monitor.provider;
+    state
+        .provider_gate(provider)
+        .acquire_owned()
+        .await
+        .map_err(|_| "Provider queue is shutting down".to_string())
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn switch_monitor_connection(
     state: State<'_, AppState>,
     input: SwitchMonitorConnectionInput,
 ) -> Result<Monitor, String> {
+    let permit = lock_monitor_provider(&state, &input.monitor_id).await?;
     let monitor = state.db.get_record(&input.monitor_id)?;
     let connection = state.db.get_connection(&input.connection_id)?;
     if connection.connection.method == ConnectionMethod::OauthCli
@@ -269,7 +290,46 @@ pub async fn switch_monitor_connection(
         &input.connection_id,
         &Utc::now().to_rfc3339(),
     )?;
+    drop(permit);
     refresh_monitor_after_authorization(state.inner().clone(), input.monitor_id).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn list_history_page(
+    state: State<'_, AppState>,
+    monitor_id: String,
+    since: Option<String>,
+    before: Option<crate::models::HistoryCursor>,
+    limit: Option<u32>,
+) -> Result<crate::models::HistoryBatch, String> {
+    validate_text(&monitor_id, 1, 128, "monitor ID")?;
+    if let Some(since) = &since {
+        validate_timestamp(since, "history start")?;
+    }
+    if let Some(before) = &before {
+        validate_timestamp(&before.captured_at, "history cursor time")?;
+        validate_text(&before.id, 1, 128, "history cursor ID")?;
+    }
+    state.db.list_history_page(
+        &monitor_id,
+        since.as_deref(),
+        before.as_ref(),
+        limit.unwrap_or(500),
+    )
+}
+
+#[tauri::command]
+pub fn updater_available(app: AppHandle) -> bool {
+    app.config().plugins.0.get("updater").is_some_and(|config| {
+        config
+            .get("pubkey")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+            && config
+                .get("endpoints")
+                .and_then(|v| v.as_array())
+                .is_some_and(|v| !v.is_empty())
+    })
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -371,18 +431,20 @@ pub fn set_monitor_alert_rule(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn set_monitor_archived(
+pub async fn set_monitor_archived(
     state: State<'_, AppState>,
     id: String,
     archived: bool,
 ) -> Result<(), String> {
+    let _permit = lock_monitor_provider(&state, &id).await?;
     state
         .db
         .set_archived(&id, archived, &Utc::now().to_rfc3339())
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn delete_monitor(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub async fn delete_monitor(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let _permit = lock_monitor_provider(&state, &id).await?;
     state.db.delete_monitor(&id)
 }
 
@@ -392,6 +454,11 @@ pub async fn create_monitor(
     mut input: CreateMonitorInput,
 ) -> Result<Monitor, String> {
     validate_create_input(&input)?;
+    let permit = state
+        .provider_gate(input.provider)
+        .acquire_owned()
+        .await
+        .map_err(|_| "Provider queue is shutting down".to_string())?;
     let reusing_connection = input.connection_id.is_some();
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
@@ -564,7 +631,9 @@ pub async fn create_monitor(
         return Err(error);
     }
 
-    match refresh_monitor_inner(state.inner().clone(), id.clone()).await {
+    drop(permit);
+    // Adding an account is an explicit action, independent of auto-refresh.
+    match refresh_monitor_after_authorization(state.inner().clone(), id.clone()).await {
         Ok(monitor) => Ok(monitor),
         Err(_) => state.db.get_record(&id).map(|record| record.monitor),
     }
@@ -575,6 +644,7 @@ pub async fn reauthorize_monitor(
     state: State<'_, AppState>,
     mut input: ReauthorizeMonitorInput,
 ) -> Result<Monitor, String> {
+    let permit = lock_monitor_provider(&state, &input.id).await?;
     let record = state.db.get_record(&input.id)?;
     let connection = state.db.get_connection(&record.connection_id)?;
     let now = Utc::now().to_rfc3339();
@@ -624,7 +694,9 @@ pub async fn reauthorize_monitor(
                 .clone()
                 .unwrap_or_else(|| format!("connection-{}", record.connection_id));
             let previous = if old_owned_key.is_some() {
-                state.credentials.resolve(&connection).ok()
+                state
+                    .credentials
+                    .load_app_owned(&key, &connection.connection.credential_kind)?
             } else {
                 None
             };
@@ -729,6 +801,7 @@ pub async fn reauthorize_monitor(
     }
 
     let ids = state.db.list_ids_by_connection(&record.connection_id)?;
+    drop(permit);
     let _ = join_all(
         ids.into_iter()
             .map(|id| refresh_monitor_after_authorization(state.inner().clone(), id)),
